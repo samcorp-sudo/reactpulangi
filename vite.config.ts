@@ -14,6 +14,8 @@ export default defineConfig(({ mode }) => {
       'import.meta.env.VITE_PULANGI_API_URL': JSON.stringify(apiUrl),
     },
     server: {
+      port: 5174,
+      strictPort: true,
       proxy: apiUrl
         ? undefined
         : {

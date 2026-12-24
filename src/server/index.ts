@@ -226,9 +226,15 @@ app.post(
     return c.json(
       {
         announcement: {
-          ...created,
+          id: created.id,
+          title: created.title,
+          body: created.body,
+          priority: created.priority,
           timestamp: created.createdAt.toISOString(),
+          author: created.authorCallsign,
+          role: created.authorRole,
           unread: true,
+          pinned: created.pinned,
         },
       },
       201,

@@ -104,7 +104,10 @@ function AuthProvider({ children }: { children: ReactNode }) {
 
     const result = await authClient.signIn.email({ email, password });
     if (result.error) {
-      throw new ApiError(401, result.error.message);
+      throw new ApiError(
+        401,
+        result.error.message ?? "Email or password was not accepted.",
+      );
     }
 
     const sessionResult = await authClient.getSession();
@@ -118,8 +121,15 @@ function AuthProvider({ children }: { children: ReactNode }) {
       setAuthNotice("");
       setSession({ token, user });
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        await authClient.signOut();
+      if (
+        error instanceof ApiError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        try {
+          await authClient.signOut();
+        } catch (signOutError) {
+          console.error("Could not clear the unauthorized member session.", signOutError);
+        }
       }
       throw error;
     }
@@ -132,7 +142,10 @@ function AuthProvider({ children }: { children: ReactNode }) {
 
     const result = await authClient.signUp.email({ name, email, password });
     if (result.error) {
-      throw new ApiError(400, result.error.message);
+      throw new ApiError(
+        400,
+        result.error.message ?? "Account creation was not accepted.",
+      );
     }
 
     const sessionResult = await authClient.getSession();
@@ -360,14 +373,16 @@ function PushNotifications({
 }
 
 function LoginView() {
-  const { login } = useAuth();
-  const memberInputRef = useRef<HTMLInputElement>(null);
-  const [memberId, setMemberId] = useState("");
+  const { login, createAccount, loading: authLoading, authNotice } = useAuth();
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const [mode, setMode] = useState<"signIn" | "signUp">("signIn");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [remember, setRemember] = useState(true);
   const [errors, setErrors] = useState<{
-    memberId?: string;
+    name?: string;
+    email?: string;
     password?: string;
     form?: string;
   }>({});
@@ -375,16 +390,21 @@ function LoginView() {
   const [attempted, setAttempted] = useState(false);
 
   useEffect(() => {
-    memberInputRef.current?.focus();
+    emailInputRef.current?.focus();
   }, []);
 
   function validate() {
     const next: typeof errors = {};
-    const cleaned = memberId.trim();
-    if (!cleaned) next.memberId = "Enter your Member ID or callsign.";
-    else if (!/^[A-Za-z0-9][A-Za-z0-9_-]{2,19}$/.test(cleaned))
-      next.memberId = "Use 3–20 letters, numbers, hyphens, or underscores.";
+    if (mode === "signUp" && !name.trim()) {
+      next.name = "Enter your name.";
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      next.email = "Enter a valid email address.";
+    }
     if (!password) next.password = "Enter your password.";
+    else if (mode === "signUp" && password.length < 8) {
+      next.password = "Use at least 8 characters.";
+    }
     return next;
   }
 
@@ -397,8 +417,13 @@ function LoginView() {
     setLoading(true);
     setErrors({});
     try {
-      await login(memberId.trim(), password);
-      if (!remember) localStorage.removeItem(STORAGE_KEY);
+      if (mode === "signUp") {
+        await createAccount(name.trim(), email.trim(), password);
+        setMode("signIn");
+        setPassword("");
+      } else {
+        await login(email.trim(), password);
+      }
     } catch (error) {
       setErrors({
         form:
@@ -414,38 +439,75 @@ function LoginView() {
   return (
     <main className="portal-login-page">
       <section className="portal-login-card" aria-labelledby="login-heading">
-        <h1 id="login-heading">Sign in</h1>
+        <h1 id="login-heading">
+          {mode === "signIn" ? "Sign in" : "Create your account"}
+        </h1>
         <p className="portal-login-sub">REACT Pulangi member portal</p>
+        {authNotice && (
+          <p className="portal-login-notice" role="status">
+            {authNotice}
+          </p>
+        )}
 
         <form className="portal-form" onSubmit={handleSubmit} noValidate>
+          {mode === "signUp" && (
+            <div className="portal-field">
+              <label htmlFor="portal-name">Name</label>
+              <input
+                id="portal-name"
+                name="name"
+                autoComplete="name"
+                value={name}
+                onChange={(event) => {
+                  setName(event.target.value);
+                  if (attempted)
+                    setErrors((current) => ({
+                      ...current,
+                      name: undefined,
+                      form: undefined,
+                    }));
+                }}
+                aria-invalid={Boolean(errors.name)}
+                aria-describedby={errors.name ? "name-error" : undefined}
+                required
+              />
+              {errors.name && (
+                <span className="portal-error" id="name-error" aria-live="polite">
+                  {errors.name}
+                </span>
+              )}
+            </div>
+          )}
           <div className="portal-field">
-            <label htmlFor="portal-member-id">Member ID / Callsign</label>
+            <label htmlFor="portal-email">Email address</label>
             <input
-              ref={memberInputRef}
-              id="portal-member-id"
-              name="memberId"
-              autoComplete="username"
-              value={memberId}
+              ref={emailInputRef}
+              id="portal-email"
+              name="email"
+              type="email"
+              autoComplete="email"
+              value={email}
               onChange={(event) => {
-                setMemberId(event.target.value);
+                setEmail(event.target.value);
                 if (attempted)
                   setErrors((current) => ({
                     ...current,
-                    memberId: undefined,
+                    email: undefined,
                     form: undefined,
                   }));
               }}
-              aria-invalid={Boolean(errors.memberId)}
-              aria-describedby={errors.memberId ? "member-id-error" : undefined}
-              placeholder="e.g. OFF-1042"
+              aria-invalid={Boolean(errors.email)}
+              aria-describedby={errors.email ? "email-error" : undefined}
+              placeholder="you@example.com"
+              required
             />
-            {errors.memberId && (
+            {errors.email && (
               <span
                 className="portal-error"
-                id="member-id-error"
+                id="email-error"
                 aria-live="polite"
               >
-                {errors.memberId}
+                {errors.email}
               </span>
             )}
           </div>
@@ -457,7 +519,7 @@ function LoginView() {
                 id="portal-password"
                 name="password"
                 type={showPassword ? "text" : "password"}
-                autoComplete="current-password"
+                autoComplete={mode === "signUp" ? "new-password" : "current-password"}
                 value={password}
                 onChange={(event) => {
                   setPassword(event.target.value);
@@ -473,6 +535,7 @@ function LoginView() {
                   errors.password ? "password-error" : undefined
                 }
                 placeholder="Enter password"
+                required
               />
               <button
                 className="portal-icon-button"
@@ -494,15 +557,6 @@ function LoginView() {
             )}
           </div>
 
-          <label className="portal-remember">
-            <input
-              type="checkbox"
-              checked={remember}
-              onChange={(event) => setRemember(event.target.checked)}
-            />
-            <span>Remember this device</span>
-          </label>
-
           {errors.form && (
             <p className="portal-form-error" role="alert">
               <AlertTriangle size={15} />
@@ -510,20 +564,40 @@ function LoginView() {
             </p>
           )}
 
-          <button className="portal-submit" type="submit" disabled={loading}>
-            {loading ? (
+          <button
+            className="portal-submit"
+            type="submit"
+            disabled={loading || authLoading}
+          >
+            {loading || authLoading ? (
               <>
                 <span className="portal-spinner" aria-hidden="true" />
-                Signing in…
+                {mode === "signIn" ? "Signing in…" : "Creating account…"}
               </>
             ) : (
-              "Sign in"
+              mode === "signIn" ? "Sign in" : "Create account"
             )}
           </button>
         </form>
 
         <a className="portal-contact" href="/#connect">
           Forgot credentials? Contact Group Admin
+        </a>
+        <a
+          className="portal-contact"
+          href="#account-mode"
+          onClick={(event) => {
+            event.preventDefault();
+            setMode((current) =>
+              current === "signIn" ? "signUp" : "signIn",
+            );
+            setErrors({});
+            setAttempted(false);
+          }}
+        >
+          {mode === "signIn"
+            ? "New here? Create an account"
+            : "Already have an account? Sign in"}
         </a>
         <InstallAppButton />
       </section>
@@ -852,7 +926,7 @@ function DashboardView() {
     setLoading(true);
     setFeedError("");
     try {
-      const result = await mockApi.getAnnouncements(token ?? "");
+      const result = await portalApi.getAnnouncements(token ?? "");
       if (id === refreshId.current) setAnnouncements(result);
     } catch (error) {
       if (id === refreshId.current)
@@ -881,7 +955,7 @@ function DashboardView() {
     );
     setActionError("");
     try {
-      await mockApi.markAllRead(token ?? "");
+      await portalApi.markAllRead(token ?? "");
     } catch (error) {
       setAnnouncements(previous);
       setActionError(
@@ -904,7 +978,7 @@ function DashboardView() {
     );
     setActionError("");
     try {
-      await mockApi.setPinned(token ?? "", id, nextPinned);
+      await portalApi.setPinned(token ?? "", id, nextPinned);
     } catch (error) {
       setAnnouncements(previous);
       setActionError(
@@ -920,15 +994,10 @@ function DashboardView() {
     body: string,
     priority: AnnouncementPriority,
   ) {
-    const result = await mockApi.createAnnouncement(token ?? "", {
+    const result = await portalApi.createAnnouncement(token ?? "", {
       title,
       body,
       priority,
-      timestamp: "Just now",
-      author: user?.callsign ?? "ADMIN",
-      role: user?.role ?? "Admin",
-      unread: true,
-      pinned: false,
     });
     setAnnouncements((current) => [result, ...current]);
   }
@@ -937,7 +1006,7 @@ function DashboardView() {
     const previous = announcements;
     setAnnouncements((current) => current.filter((item) => item.id !== id));
     try {
-      await mockApi.deleteAnnouncement(token ?? "", id);
+      await portalApi.deleteAnnouncement(token ?? "", id);
     } catch (error) {
       setAnnouncements(previous);
       throw error;
@@ -1203,6 +1272,13 @@ export default function Portal() {
 }
 
 function PortalRouter() {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
+  if (loading) {
+    return (
+      <main className="portal-login-page">
+        <p role="status">Checking member access…</p>
+      </main>
+    );
+  }
   return user ? <DashboardView /> : <LoginView />;
 }
