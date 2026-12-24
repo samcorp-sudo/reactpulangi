@@ -1,0 +1,13 @@
+{
+  "name": "REACT Pulangi Member Portal",
+  "short_name": "REACT Pulangi",
+  "description": "Member updates and announcements for REACT Pulangi.",
+  "start_url": "/members.html",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "icons": [
+    { "src": "/react-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/react-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
