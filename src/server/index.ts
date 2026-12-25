@@ -1,26 +1,29 @@
 import { attachDatabasePool } from '@neon/functions';
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
 import { zValidator } from '@hono/zod-validator';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { Pool } from 'pg';
 import { z } from 'zod';
+import { isValidCallsign, normalizeCallsign } from '../callsign';
 import {
+  createSessionToken,
+  hashPassword,
+  hashSessionToken,
+  verifyPassword,
+} from './auth-crypto';
+import {
+  pulangiAccounts,
+  pulangiAuthAttempts,
   announcementReads,
   announcements,
   pulangiMembers,
+  pulangiSessions,
 } from './db/schema';
 
 const databaseUrl = process.env.DATABASE_URL;
-const authBaseUrl = process.env.NEON_AUTH_BASE_URL;
-const jwksUrl = process.env.NEON_AUTH_JWKS_URL;
-
 if (!databaseUrl) throw new Error('DATABASE_URL is required');
-if (!authBaseUrl || !jwksUrl) {
-  throw new Error('Managed Neon Auth must be enabled for this branch');
-}
 
 const allowedOrigins = (
   process.env.PULANGI_ALLOWED_ORIGINS ??
@@ -33,8 +36,6 @@ const allowedOrigins = (
 const pool = new Pool({ connectionString: databaseUrl, max: 5 });
 attachDatabasePool(pool);
 const db = drizzle(pool);
-const jwks = createRemoteJWKSet(new URL(jwksUrl));
-const issuer = new URL(authBaseUrl).origin;
 
 type Member = {
   id: string;
@@ -46,6 +47,10 @@ type Member = {
 type ApiEnvironment = {
   Variables: {
     member: Member;
+    session: {
+      accountId: string;
+      tokenHash: string;
+    };
   };
 };
 
@@ -73,27 +78,244 @@ app.get('/api/health', async (c) => {
   return c.json({ status: 'ok' });
 });
 
+const callsignInput = z
+  .string()
+  .trim()
+  .refine(isValidCallsign);
+const signupInput = z
+  .object({
+    callsign: callsignInput,
+    password: z.string().min(8).max(128),
+  })
+  .strict();
+const loginInput = z
+  .object({
+    callsign: callsignInput,
+    password: z.string().min(1).max(128),
+  })
+  .strict();
+
+function isCallsignConflict(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === '23505' &&
+    'constraint' in error &&
+    error.constraint === 'pulangi_accounts_callsign_unique'
+  );
+}
+
+app.post(
+  '/api/auth/signup',
+  zValidator('json', signupInput, (result, c) => {
+    if (!result.success) {
+      return c.json(
+        {
+          error:
+            'Use a 2–10 character callsign and a password of at least 8 characters.',
+        },
+        400,
+      );
+    }
+  }),
+  async (c) => {
+    const { callsign: rawCallsign, password } = c.req.valid('json');
+    const callsign = normalizeCallsign(rawCallsign);
+    const credentials = await hashPassword(password);
+
+    try {
+      await db.insert(pulangiAccounts).values({
+        callsign,
+        passwordSalt: credentials.salt,
+        passwordHash: credentials.hash,
+      });
+    } catch (error) {
+      if (isCallsignConflict(error)) {
+        return c.json({ error: 'That callsign is already registered.' }, 409);
+      }
+      throw error;
+    }
+
+    return c.json(
+      {
+        message:
+          'Account created. A group administrator must activate your member access before you can sign in.',
+      },
+      201,
+    );
+  },
+);
+
+const MAX_FAILED_LOGINS = 5;
+
+app.post(
+  '/api/auth/login',
+  zValidator('json', loginInput, (result, c) => {
+    if (!result.success) {
+      return c.json({ error: 'Enter a valid callsign and password.' }, 400);
+    }
+  }),
+  async (c) => {
+    const { callsign: rawCallsign, password } = c.req.valid('json');
+    const callsign = normalizeCallsign(rawCallsign);
+    const [attempt] = await db
+      .select({
+        failedAttempts: pulangiAuthAttempts.failedAttempts,
+        windowStartedAt: pulangiAuthAttempts.windowStartedAt,
+        lockedUntil: pulangiAuthAttempts.lockedUntil,
+      })
+      .from(pulangiAuthAttempts)
+      .where(eq(pulangiAuthAttempts.callsign, callsign))
+      .limit(1);
+
+    if (attempt?.lockedUntil && attempt.lockedUntil.getTime() > Date.now()) {
+      return c.json(
+        { error: 'Too many sign-in attempts. Try again in 15 minutes.' },
+        429,
+      );
+    }
+
+    const [account] = await db
+      .select({
+        id: pulangiAccounts.id,
+        callsign: pulangiAccounts.callsign,
+        passwordSalt: pulangiAccounts.passwordSalt,
+        passwordHash: pulangiAccounts.passwordHash,
+      })
+      .from(pulangiAccounts)
+      .where(eq(pulangiAccounts.callsign, callsign))
+      .limit(1);
+
+    const dummySalt = Buffer.alloc(16).toString('base64url');
+    const dummyHash = Buffer.alloc(64).toString('base64url');
+    const passwordMatches = await verifyPassword(
+      password,
+      account?.passwordSalt ?? dummySalt,
+      account?.passwordHash ?? dummyHash,
+    );
+
+    if (!account || !passwordMatches) {
+      if (account) {
+        await db.execute(sql`
+          INSERT INTO pulangi_auth_attempts
+            (callsign, failed_attempts, window_started_at, locked_until)
+          VALUES (${callsign}, 1, NOW(), NULL)
+          ON CONFLICT (callsign) DO UPDATE SET
+            failed_attempts = CASE
+              WHEN pulangi_auth_attempts.window_started_at
+                < NOW() - INTERVAL '15 minutes'
+              THEN 1
+              ELSE pulangi_auth_attempts.failed_attempts + 1
+            END,
+            window_started_at = CASE
+              WHEN pulangi_auth_attempts.window_started_at
+                < NOW() - INTERVAL '15 minutes'
+              THEN NOW()
+              ELSE pulangi_auth_attempts.window_started_at
+            END,
+            locked_until = CASE
+              WHEN CASE
+                WHEN pulangi_auth_attempts.window_started_at
+                  < NOW() - INTERVAL '15 minutes'
+                THEN 1
+                ELSE pulangi_auth_attempts.failed_attempts + 1
+              END >= ${MAX_FAILED_LOGINS}
+              THEN NOW() + INTERVAL '15 minutes'
+              ELSE NULL
+            END
+        `);
+      }
+      return c.json({ error: 'Callsign or password was not accepted.' }, 401);
+    }
+
+    await db
+      .delete(pulangiAuthAttempts)
+      .where(eq(pulangiAuthAttempts.callsign, callsign));
+
+    const [member] = await db
+      .select({ id: pulangiMembers.memberId })
+      .from(pulangiMembers)
+      .where(
+        and(
+          eq(pulangiMembers.authUserId, account.id),
+          eq(pulangiMembers.active, true),
+        ),
+      )
+      .limit(1);
+
+    if (!member) {
+      return c.json(
+        {
+          error:
+            'Your account is awaiting activation by a group administrator.',
+        },
+        403,
+      );
+    }
+
+    const token = createSessionToken();
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    await db.insert(pulangiSessions).values({
+      accountId: account.id,
+      tokenHash: hashSessionToken(token),
+      expiresAt,
+    });
+
+    return c.json({ token, expiresAt: expiresAt.toISOString() });
+  },
+);
+
+async function findSession(
+  authorization: string | undefined,
+): Promise<{ accountId: string; tokenHash: string } | null> {
+  if (!authorization?.toLowerCase().startsWith('bearer ')) return null;
+  const token = authorization.slice(7).trim();
+  if (!token) return null;
+
+  const tokenHash = hashSessionToken(token);
+  const [session] = await db
+    .select({ accountId: pulangiSessions.accountId })
+    .from(pulangiSessions)
+    .where(
+      and(
+        eq(pulangiSessions.tokenHash, tokenHash),
+        gt(pulangiSessions.expiresAt, new Date()),
+      ),
+    )
+    .limit(1);
+
+  return session ? { accountId: session.accountId, tokenHash } : null;
+}
+
+const authenticateSession: MiddlewareHandler<ApiEnvironment> = async (
+  c,
+  next,
+) => {
+  const session = await findSession(c.req.header('Authorization'));
+  if (!session) {
+    return c.json({ error: 'Your session is invalid or has expired.' }, 401);
+  }
+  c.set('session', session);
+  await next();
+};
+
+app.post('/api/auth/logout', authenticateSession, async (c) => {
+  await db
+    .delete(pulangiSessions)
+    .where(eq(pulangiSessions.tokenHash, c.get('session').tokenHash));
+  return c.json({ signedOut: true });
+});
+
 const authenticateMember: MiddlewareHandler<ApiEnvironment> = async (
   c,
   next,
 ) => {
-  const authorization = c.req.header('Authorization');
-  if (!authorization?.toLowerCase().startsWith('bearer ')) {
-    return c.json({ error: 'Sign in is required.' }, 401);
-  }
-
-  let userId: string;
-  try {
-    const verified = await jwtVerify(authorization.slice(7), jwks, {
-      issuer,
-    });
-    if (typeof verified.payload.sub !== 'string') {
-      return c.json({ error: 'The sign-in token is invalid.' }, 401);
-    }
-    userId = verified.payload.sub;
-  } catch {
+  const session = await findSession(c.req.header('Authorization'));
+  if (!session) {
     return c.json({ error: 'Your session is invalid or has expired.' }, 401);
   }
+  c.set('session', session);
 
   const [member] = await db
     .select({
@@ -105,7 +327,7 @@ const authenticateMember: MiddlewareHandler<ApiEnvironment> = async (
     .from(pulangiMembers)
     .where(
       and(
-        eq(pulangiMembers.authUserId, userId),
+        eq(pulangiMembers.authUserId, session.accountId),
         eq(pulangiMembers.active, true),
       ),
     )
@@ -129,7 +351,9 @@ const requireAdmin: MiddlewareHandler<ApiEnvironment> = async (c, next) => {
   await next();
 };
 
-app.use('/api/*', authenticateMember);
+app.use('/api/me', authenticateMember);
+app.use('/api/announcements', authenticateMember);
+app.use('/api/announcements/*', authenticateMember);
 
 app.get('/api/me', (c) => {
   const { id, callsign, role } = c.get('member');

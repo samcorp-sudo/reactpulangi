@@ -1,5 +1,6 @@
 import { config } from 'dotenv';
 import { Pool } from 'pg';
+import { isValidCallsign, normalizeCallsign } from '../src/callsign';
 
 config({ path: '.env.local' });
 config();
@@ -10,19 +11,18 @@ function readOption(name: string) {
 }
 
 async function main() {
-  const email = readOption('email')?.trim().toLowerCase();
   const memberId = readOption('member-id')?.trim().toUpperCase();
-  const callsign = readOption('callsign')?.trim().toUpperCase();
+  const callsignOption = readOption('callsign');
+  const callsign = callsignOption ? normalizeCallsign(callsignOption) : '';
   const role = readOption('role') ?? 'Responder';
 
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    throw new Error('Provide a valid --email for an existing verified auth account.');
-  }
   if (!memberId || !/^[A-Z0-9][A-Z0-9_-]{2,31}$/.test(memberId)) {
     throw new Error('--member-id must be 3–32 letters, numbers, hyphens, or underscores.');
   }
-  if (!callsign || !/^[A-Z0-9][A-Z0-9/-]{1,31}$/.test(callsign)) {
-    throw new Error('--callsign must be 2–32 letters, numbers, hyphens, or slashes.');
+  if (!isValidCallsign(callsign)) {
+    throw new Error(
+      '--callsign must be 2–10 letters, numbers, hyphens, or slashes.',
+    );
   }
   if (role !== 'Admin' && role !== 'Responder') {
     throw new Error('--role must be Admin or Responder.');
@@ -37,14 +37,14 @@ async function main() {
   try {
     const result = await pool.query<{ id: string }>(
       `SELECT id
-       FROM neon_auth."user"
-       WHERE lower(email) = $1 AND email_verified = true
+       FROM pulangi_accounts
+       WHERE callsign = $1
        LIMIT 1`,
-      [email],
+      [callsign],
     );
     const authUser = result.rows[0];
     if (!authUser) {
-      throw new Error('No verified Neon Auth account was found for that email.');
+      throw new Error('No account was found for that callsign.');
     }
 
     await pool.query(

@@ -4,8 +4,10 @@ import {
   pgEnum,
   pgTable,
   primaryKey,
+  integer,
   text,
   timestamp,
+  unique,
   uuid,
   varchar,
 } from 'drizzle-orm/pg-core';
@@ -19,6 +21,52 @@ export const announcementPriority = pgEnum('announcement_priority', [
   'Urgent',
   'General',
 ]);
+
+export const pulangiAccounts = pgTable(
+  'pulangi_accounts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    callsign: varchar('callsign', { length: 10 }).notNull(),
+    passwordSalt: varchar('password_salt', { length: 22 }).notNull(),
+    passwordHash: varchar('password_hash', { length: 86 }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    unique('pulangi_accounts_callsign_unique').on(table.callsign),
+  ],
+);
+
+export const pulangiSessions = pgTable(
+  'pulangi_sessions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => pulangiAccounts.id, { onDelete: 'cascade' }),
+    tokenHash: varchar('token_hash', { length: 64 }).notNull().unique(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index('pulangi_sessions_account_idx').on(table.accountId),
+    index('pulangi_sessions_expires_at_idx').on(table.expiresAt),
+  ],
+);
+
+export const pulangiAuthAttempts = pgTable('pulangi_auth_attempts', {
+  callsign: varchar('callsign', { length: 10 })
+    .primaryKey()
+    .references(() => pulangiAccounts.callsign, { onDelete: 'cascade' }),
+  failedAttempts: integer('failed_attempts').notNull().default(0),
+  windowStartedAt: timestamp('window_started_at', { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  lockedUntil: timestamp('locked_until', { withTimezone: true }),
+});
 
 export const pulangiMembers = pgTable(
   'pulangi_members',

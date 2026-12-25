@@ -31,15 +31,16 @@ import {
   Member,
   portalApi,
 } from "./portal-api";
-import { authClient } from "./auth";
+import { isValidCallsign } from "./callsign";
 
+const SESSION_TOKEN_KEY = "pulangi-session-token";
 type AuthContextValue = {
   user: Member | null;
   token: string | null;
   loading: boolean;
   authNotice: string;
-  login: (email: string, password: string) => Promise<void>;
-  createAccount: (name: string, email: string, password: string) => Promise<void>;
+  login: (callsign: string, password: string) => Promise<void>;
+  createAccount: (callsign: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
 };
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -55,27 +56,18 @@ function AuthProvider({ children }: { children: ReactNode }) {
     let active = true;
 
     async function restoreSession() {
+      const token = window.sessionStorage.getItem(SESSION_TOKEN_KEY);
+      if (!token) {
+        setLoading(false);
+        return;
+      }
+
       try {
-        if (!authClient) {
-          setAuthNotice(
-            "Member authentication is not configured for this application yet.",
-          );
-          return;
-        }
-
-        const result = await authClient.getSession();
-        const token = result.data?.session?.token;
-        if (!token) return;
-
         const user = await portalApi.getMember(token);
         if (active) setSession({ token, user });
       } catch (error) {
-        if (error instanceof ApiError && error.status === 401) {
-          try {
-            await authClient?.signOut();
-          } catch (signOutError) {
-            console.error("Could not clear the expired member session.", signOutError);
-          }
+        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+          window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
         }
         if (active) {
           setAuthNotice(
@@ -97,77 +89,48 @@ function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  async function login(email: string, password: string) {
-    if (!authClient) {
-      throw new ApiError(503, "Member authentication is not configured yet.");
-    }
-
-    const result = await authClient.signIn.email({ email, password });
-    if (result.error) {
-      throw new ApiError(
-        401,
-        result.error.message ?? "Email or password was not accepted.",
-      );
-    }
-
-    const sessionResult = await authClient.getSession();
-    const token = sessionResult.data?.session?.token;
-    if (!token) {
-      throw new ApiError(401, "A signed-in session could not be created.");
-    }
+  async function login(callsign: string, password: string) {
+    const { token } = await portalApi.login(callsign, password);
 
     try {
       const user = await portalApi.getMember(token);
       setAuthNotice("");
+      window.sessionStorage.setItem(SESSION_TOKEN_KEY, token);
       setSession({ token, user });
     } catch (error) {
-      if (
-        error instanceof ApiError &&
-        (error.status === 401 || error.status === 403)
-      ) {
+      if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
         try {
-          await authClient.signOut();
-        } catch (signOutError) {
-          console.error("Could not clear the unauthorized member session.", signOutError);
+          await portalApi.logout(token);
+        } catch (logoutError) {
+          console.error("Could not revoke the unauthorized member session.", logoutError);
         }
       }
       throw error;
     }
   }
 
-  async function createAccount(name: string, email: string, password: string) {
-    if (!authClient) {
-      throw new ApiError(503, "Member authentication is not configured yet.");
-    }
-
-    const result = await authClient.signUp.email({ name, email, password });
-    if (result.error) {
-      throw new ApiError(
-        400,
-        result.error.message ?? "Account creation was not accepted.",
-      );
-    }
-
-    const sessionResult = await authClient.getSession();
-    if (sessionResult.data?.session) {
-      const signOutResult = await authClient.signOut();
-      if (signOutResult.error) {
-        throw new ApiError(503, "The account was created, but sign-out failed.");
-      }
-    }
-
+  async function createAccount(callsign: string, password: string) {
+    await portalApi.createAccount(callsign, password);
     setAuthNotice(
-      "Account created. A group administrator must activate your member access before you can use the portal.",
+      "Account created. A group administrator must activate your member access before you can sign in.",
     );
   }
 
   async function logout() {
-    if (!authClient) return;
-    const result = await authClient.signOut();
-    if (result.error) {
-      setAuthNotice("Sign out could not be completed. Please try again.");
-      return;
+    const token = session?.token;
+    if (token) {
+      try {
+        await portalApi.logout(token);
+      } catch (error) {
+        setAuthNotice(
+          error instanceof Error
+            ? error.message
+            : "Sign out could not be completed. Please try again.",
+        );
+        return;
+      }
     }
+    window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
     setSession(null);
   }
 
@@ -374,15 +337,13 @@ function PushNotifications({
 
 function LoginView() {
   const { login, createAccount, loading: authLoading, authNotice } = useAuth();
-  const emailInputRef = useRef<HTMLInputElement>(null);
+  const callsignInputRef = useRef<HTMLInputElement>(null);
   const [mode, setMode] = useState<"signIn" | "signUp">("signIn");
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  const [callsign, setCallsign] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState<{
-    name?: string;
-    email?: string;
+    callsign?: string;
     password?: string;
     form?: string;
   }>({});
@@ -390,16 +351,13 @@ function LoginView() {
   const [attempted, setAttempted] = useState(false);
 
   useEffect(() => {
-    emailInputRef.current?.focus();
+    callsignInputRef.current?.focus();
   }, []);
 
   function validate() {
     const next: typeof errors = {};
-    if (mode === "signUp" && !name.trim()) {
-      next.name = "Enter your name.";
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      next.email = "Enter a valid email address.";
+    if (!isValidCallsign(callsign)) {
+      next.callsign = "Use 2–10 letters, numbers, hyphens, or slashes.";
     }
     if (!password) next.password = "Enter your password.";
     else if (mode === "signUp" && password.length < 8) {
@@ -418,11 +376,11 @@ function LoginView() {
     setErrors({});
     try {
       if (mode === "signUp") {
-        await createAccount(name.trim(), email.trim(), password);
+        await createAccount(callsign.trim().toUpperCase(), password);
         setMode("signIn");
         setPassword("");
       } else {
-        await login(email.trim(), password);
+        await login(callsign.trim().toUpperCase(), password);
       }
     } catch (error) {
       setErrors({
@@ -439,10 +397,21 @@ function LoginView() {
   return (
     <main className="portal-login-page">
       <section className="portal-login-card" aria-labelledby="login-heading">
-        <h1 id="login-heading">
-          {mode === "signIn" ? "Sign in" : "Create your account"}
-        </h1>
-        <p className="portal-login-sub">REACT Pulangi member portal</p>
+        <div className="portal-login-brand">
+          <img src="/react-logo.jpg" alt="" />
+          <span><strong>REACT Pulangi</strong><small>MEMBER PORTAL</small></span>
+        </div>
+        <div className="portal-login-heading">
+          <span className="portal-eyebrow">MEMBER ACCESS</span>
+          <h1 id="login-heading">
+            {mode === "signIn" ? "Welcome back." : "Create your account."}
+          </h1>
+          <p className="portal-login-sub">
+            {mode === "signIn"
+              ? "Sign in with your member callsign and password."
+              : "Choose a callsign and password to request member access."}
+          </p>
+        </div>
         {authNotice && (
           <p className="portal-login-notice" role="status">
             {authNotice}
@@ -450,64 +419,38 @@ function LoginView() {
         )}
 
         <form className="portal-form" onSubmit={handleSubmit} noValidate>
-          {mode === "signUp" && (
-            <div className="portal-field">
-              <label htmlFor="portal-name">Name</label>
-              <input
-                id="portal-name"
-                name="name"
-                autoComplete="name"
-                value={name}
-                onChange={(event) => {
-                  setName(event.target.value);
-                  if (attempted)
-                    setErrors((current) => ({
-                      ...current,
-                      name: undefined,
-                      form: undefined,
-                    }));
-                }}
-                aria-invalid={Boolean(errors.name)}
-                aria-describedby={errors.name ? "name-error" : undefined}
-                required
-              />
-              {errors.name && (
-                <span className="portal-error" id="name-error" aria-live="polite">
-                  {errors.name}
-                </span>
-              )}
-            </div>
-          )}
           <div className="portal-field">
-            <label htmlFor="portal-email">Email address</label>
+            <label htmlFor="portal-callsign">Callsign</label>
             <input
-              ref={emailInputRef}
-              id="portal-email"
-              name="email"
-              type="email"
-              autoComplete="email"
-              value={email}
+              ref={callsignInputRef}
+              id="portal-callsign"
+              name="callsign"
+              type="text"
+              autoComplete="username"
+              autoCapitalize="characters"
+              maxLength={10}
+              value={callsign}
               onChange={(event) => {
-                setEmail(event.target.value);
+                setCallsign(event.target.value.toUpperCase());
                 if (attempted)
                   setErrors((current) => ({
                     ...current,
-                    email: undefined,
+                    callsign: undefined,
                     form: undefined,
                   }));
               }}
-              aria-invalid={Boolean(errors.email)}
-              aria-describedby={errors.email ? "email-error" : undefined}
-              placeholder="you@example.com"
+              aria-invalid={Boolean(errors.callsign)}
+              aria-describedby={errors.callsign ? "callsign-error" : undefined}
+              placeholder="e.g. REACT-01"
               required
             />
-            {errors.email && (
+            {errors.callsign && (
               <span
                 className="portal-error"
-                id="email-error"
+                id="callsign-error"
                 aria-live="polite"
               >
-                {errors.email}
+                {errors.callsign}
               </span>
             )}
           </div>
@@ -534,7 +477,11 @@ function LoginView() {
                 aria-describedby={
                   errors.password ? "password-error" : undefined
                 }
-                placeholder="Enter password"
+                placeholder={
+                  mode === "signUp"
+                    ? "At least 8 characters"
+                    : "Enter password"
+                }
                 required
               />
               <button
@@ -583,11 +530,10 @@ function LoginView() {
         <a className="portal-contact" href="/#connect">
           Forgot credentials? Contact Group Admin
         </a>
-        <a
-          className="portal-contact"
-          href="#account-mode"
-          onClick={(event) => {
-            event.preventDefault();
+        <button
+          className="portal-mode-switch"
+          type="button"
+          onClick={() => {
             setMode((current) =>
               current === "signIn" ? "signUp" : "signIn",
             );
@@ -596,9 +542,9 @@ function LoginView() {
           }}
         >
           {mode === "signIn"
-            ? "New here? Create an account"
-            : "Already have an account? Sign in"}
-        </a>
+            ? <><span>New to the member portal?</span> Create an account</>
+            : <><span>Already registered?</span> Sign in</>}
+        </button>
         <InstallAppButton />
       </section>
     </main>

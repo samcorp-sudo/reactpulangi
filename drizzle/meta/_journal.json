@@ -8,6 +8,13 @@
       "when": 1798132353706,
       "tag": "0000_silent_switch",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798156800000,
+      "tag": "0001_callsign_accounts",
+      "breakpoints": true
     }
   ]
 }

@@ -27,11 +27,11 @@ const apiBaseUrl = import.meta.env.VITE_PULANGI_API_URL?.replace(/\/+$/, '') ?? 
 
 async function request<T>(
   path: string,
-  token: string,
+  token: string | null,
   init: RequestInit = {},
 ): Promise<T> {
   const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${token}`);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
   if (init.body) headers.set('Content-Type', 'application/json');
 
   const response = await fetch(`${apiBaseUrl}/api${path}`, {
@@ -61,6 +61,30 @@ async function request<T>(
 }
 
 export const portalApi = {
+  async createAccount(callsign: string, password: string) {
+    await request<{ message: string }>('/auth/signup', null, {
+      method: 'POST',
+      body: JSON.stringify({ callsign, password }),
+    });
+  },
+
+  async login(callsign: string, password: string) {
+    return request<{ token: string; expiresAt: string }>(
+      '/auth/login',
+      null,
+      {
+        method: 'POST',
+        body: JSON.stringify({ callsign, password }),
+      },
+    );
+  },
+
+  async logout(token: string) {
+    await request<{ signedOut: boolean }>('/auth/logout', token, {
+      method: 'POST',
+    });
+  },
+
   async getMember(token: string) {
     const result = await request<{ member: Member }>('/me', token);
     return result.member;

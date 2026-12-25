@@ -1,4 +1,4 @@
-const CACHE_NAME = 'react-pulangi-member-v1';
+const CACHE_NAME = 'react-pulangi-member-v2';
 const APP_SHELL = ['/members.html', '/manifest.webmanifest', '/react-icon-192.png', '/react-icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -12,15 +12,42 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET' || new URL(event.request.url).origin !== self.location.origin) return;
+  const requestUrl = new URL(event.request.url);
+  if (
+    event.request.method !== 'GET' ||
+    requestUrl.origin !== self.location.origin ||
+    requestUrl.pathname.startsWith('/api/')
+  ) return;
+
   if (event.request.mode === 'navigate') {
     event.respondWith(fetch(event.request).catch(() => caches.match('/members.html')));
     return;
   }
-  event.respondWith(caches.match(event.request).then((cached) => cached || fetch(event.request).then((response) => {
-    if (response.ok) void caches.open(CACHE_NAME).then((cache) => cache.put(event.request, response.clone()));
-    return response;
-  })));
+
+  let cacheWrite = Promise.resolve();
+  const responsePromise = caches.match(event.request).then((cached) => {
+    if (cached) return cached;
+    return fetch(event.request).then((response) => {
+      if (response.ok) {
+        const responseToCache = response.clone();
+        cacheWrite = caches
+          .open(CACHE_NAME)
+          .then((cache) => cache.put(event.request, responseToCache));
+      }
+      return response;
+    });
+  });
+  event.respondWith(responsePromise);
+  event.waitUntil(
+    responsePromise
+      .then(
+        () => cacheWrite,
+        () => undefined,
+      )
+      .catch((error) => {
+        console.error('Could not cache the response.', error);
+      }),
+  );
 });
 
 self.addEventListener('push', (event) => {
