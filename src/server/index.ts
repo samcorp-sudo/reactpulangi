@@ -1,5 +1,15 @@
 import { attachDatabasePool } from '@neon/functions';
-import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  sql,
+} from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
@@ -14,13 +24,27 @@ import {
   verifyPassword,
 } from './auth-crypto';
 import {
-  pulangiAccounts,
-  pulangiAuthAttempts,
   announcementReads,
   announcements,
+  chapters,
+  incidentAcknowledgements,
+  incidents,
+  memberChapters,
+  pulangiAccounts,
+  pulangiAuthAttempts,
   pulangiMembers,
   pulangiSessions,
+  pushDeliveries,
+  pushSubscriptions,
+  regions,
 } from './db/schema';
+import {
+  getPushErrorStatus,
+  isAllowedPushEndpoint,
+  isPushConfigured,
+  sendPushNotification,
+  vapidPublicKey,
+} from './push';
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error('DATABASE_URL is required');
@@ -76,6 +100,66 @@ app.use(
 app.get('/api/health', async (c) => {
   await db.execute(sql`select 1`);
   return c.json({ status: 'ok' });
+});
+
+app.get('/api/regions', async (c) => {
+  const rows = await db
+    .select({
+      id: regions.id,
+      code: regions.code,
+      name: regions.name,
+      islandGroup: regions.islandGroup,
+      chapterCount: sql<number>`count(${chapters.id})::int`,
+    })
+    .from(regions)
+    .leftJoin(
+      chapters,
+      and(eq(chapters.regionId, regions.id), eq(chapters.active, true)),
+    )
+    .where(eq(regions.active, true))
+    .groupBy(regions.id, regions.code, regions.name, regions.islandGroup)
+    .orderBy(asc(regions.code));
+
+  return c.json({ regions: rows });
+});
+
+const chapterQuery = z
+  .object({
+    region: z
+      .string()
+      .trim()
+      .max(12)
+      .regex(/^[A-Z0-9-]+$/)
+      .optional(),
+  })
+  .strict();
+
+app.get('/api/chapters', zValidator('query', chapterQuery), async (c) => {
+  const { region } = c.req.valid('query');
+  const rows = await db
+    .select({
+      id: chapters.id,
+      code: chapters.code,
+      name: chapters.name,
+      description: chapters.description,
+      coordinatorCallsign: chapters.coordinatorCallsign,
+      contactUrl: chapters.contactUrl,
+      regionId: regions.id,
+      regionCode: regions.code,
+      regionName: regions.name,
+    })
+    .from(chapters)
+    .innerJoin(regions, eq(regions.id, chapters.regionId))
+    .where(
+      and(
+        eq(chapters.active, true),
+        eq(regions.active, true),
+        region ? eq(regions.code, region) : undefined,
+      ),
+    )
+    .orderBy(asc(regions.code), asc(chapters.name));
+
+  return c.json({ chapters: rows });
 });
 
 const callsignInput = z
@@ -140,7 +224,7 @@ app.post(
     return c.json(
       {
         message:
-          'Account created. A group administrator must activate your member access before you can sign in.',
+          'Account created. A REACT Philippines administrator must activate your member access before you can sign in.',
       },
       201,
     );
@@ -248,7 +332,7 @@ app.post(
       return c.json(
         {
           error:
-            'Your account is awaiting activation by a group administrator.',
+            'Your account is awaiting activation by a REACT Philippines administrator.',
         },
         403,
       );
@@ -335,7 +419,7 @@ const authenticateMember: MiddlewareHandler<ApiEnvironment> = async (
 
   if (!member) {
     return c.json(
-      { error: 'Your account does not yet have active Pulangi member access.' },
+      { error: 'Your account does not yet have active REACT Philippines member access.' },
       403,
     );
   }
@@ -351,64 +435,238 @@ const requireAdmin: MiddlewareHandler<ApiEnvironment> = async (c, next) => {
   await next();
 };
 
+function activeChapterIdsForMember(memberUserId: string) {
+  return db
+    .select({ chapterId: memberChapters.chapterId })
+    .from(memberChapters)
+    .innerJoin(chapters, eq(chapters.id, memberChapters.chapterId))
+    .innerJoin(regions, eq(regions.id, chapters.regionId))
+    .where(
+      and(
+        eq(memberChapters.memberUserId, memberUserId),
+        eq(chapters.active, true),
+        eq(regions.active, true),
+      ),
+    );
+}
+
+function visibleAnnouncementsForMember(memberUserId: string) {
+  return sql`${announcements.chapterId} IS NULL OR ${inArray(
+    announcements.chapterId,
+    activeChapterIdsForMember(memberUserId),
+  )}`;
+}
+
+function visibleIncidentsForMember(memberUserId: string) {
+  return sql`${incidents.chapterId} IS NULL OR ${inArray(
+    incidents.chapterId,
+    activeChapterIdsForMember(memberUserId),
+  )}`;
+}
+
 app.use('/api/me', authenticateMember);
+app.use('/api/me/*', authenticateMember);
 app.use('/api/announcements', authenticateMember);
 app.use('/api/announcements/*', authenticateMember);
+app.use('/api/incidents', authenticateMember);
+app.use('/api/incidents/*', authenticateMember);
+app.use('/api/push/subscriptions', authenticateMember);
+app.use('/api/push/deliveries/retry', authenticateMember);
 
 app.get('/api/me', (c) => {
   const { id, callsign, role } = c.get('member');
   return c.json({ member: { id, callsign, role } });
 });
 
-app.get('/api/announcements', async (c) => {
+app.get('/api/me/chapters', async (c) => {
   const member = c.get('member');
   const rows = await db
     .select({
-      id: announcements.id,
-      title: announcements.title,
-      body: announcements.body,
-      priority: announcements.priority,
-      timestamp: announcements.createdAt,
-      author: announcements.authorCallsign,
-      role: announcements.authorRole,
-      pinned: announcements.pinned,
-      unread: sql<boolean>`${announcementReads.announcementId} IS NULL`,
+      chapterId: chapters.id,
+      code: chapters.code,
+      name: chapters.name,
+      isPrimary: memberChapters.isPrimary,
+      joinedAt: memberChapters.joinedAt,
+      regionId: regions.id,
+      regionCode: regions.code,
+      regionName: regions.name,
     })
-    .from(announcements)
-    .leftJoin(
-      announcementReads,
+    .from(memberChapters)
+    .innerJoin(chapters, eq(chapters.id, memberChapters.chapterId))
+    .innerJoin(regions, eq(regions.id, chapters.regionId))
+    .where(
       and(
-        eq(announcementReads.announcementId, announcements.id),
-        eq(announcementReads.memberUserId, member.authUserId),
+        eq(memberChapters.memberUserId, member.authUserId),
+        eq(chapters.active, true),
+        eq(regions.active, true),
       ),
     )
-    .orderBy(desc(announcements.pinned), desc(announcements.createdAt))
-    .limit(100);
+    .orderBy(
+      desc(memberChapters.isPrimary),
+      asc(regions.code),
+      asc(chapters.name),
+    );
 
   return c.json({
-    announcements: rows.map((row) => ({
+    chapters: rows.map((row) => ({
       ...row,
-      timestamp: row.timestamp.toISOString(),
+      joinedAt: row.joinedAt.toISOString(),
     })),
   });
 });
 
+const memberChapterInput = z
+  .object({ chapterId: z.string().uuid() })
+  .strict();
+
+app.patch(
+  '/api/me/chapters',
+  zValidator('json', memberChapterInput),
+  async (c) => {
+    const member = c.get('member');
+    const { chapterId } = c.req.valid('json');
+    const [chapter] = await db
+      .select({ id: chapters.id })
+      .from(chapters)
+      .innerJoin(regions, eq(regions.id, chapters.regionId))
+      .where(
+        and(
+          eq(chapters.id, chapterId),
+          eq(chapters.active, true),
+          eq(regions.active, true),
+        ),
+      )
+      .limit(1);
+
+    if (!chapter) {
+      return c.json({ error: 'An active chapter was not found.' }, 404);
+    }
+
+    await db.transaction(async (transaction) => {
+      await transaction.execute(sql`
+        SELECT auth_user_id
+        FROM pulangi_members
+        WHERE auth_user_id = ${member.authUserId}
+        FOR UPDATE
+      `);
+      await transaction
+        .delete(memberChapters)
+        .where(eq(memberChapters.memberUserId, member.authUserId));
+      await transaction.insert(memberChapters).values({
+        memberUserId: member.authUserId,
+        chapterId,
+        isPrimary: true,
+      });
+    });
+
+    return c.json({ chapterId, isPrimary: true });
+  },
+);
+
+const announcementQuery = z
+  .object({
+    scope: z.enum(['all', 'national', 'chapter']).optional(),
+    region: z
+      .string()
+      .trim()
+      .max(12)
+      .regex(/^[A-Z0-9-]+$/)
+      .optional(),
+  })
+  .strict();
+
+app.get(
+  '/api/announcements',
+  zValidator('query', announcementQuery),
+  async (c) => {
+    const { scope, region } = c.req.valid('query');
+    const member = c.get('member');
+    const filters = [visibleAnnouncementsForMember(member.authUserId)];
+    if (scope === 'national') filters.push(isNull(announcements.chapterId));
+    if (scope === 'chapter') filters.push(isNotNull(announcements.chapterId));
+    if (region) {
+      const [activeRegion] = await db
+        .select({ id: regions.id })
+        .from(regions)
+        .where(and(eq(regions.code, region), eq(regions.active, true)))
+        .limit(1);
+      if (!activeRegion) {
+        return c.json({ error: 'An active region was not found.' }, 404);
+      }
+      filters.push(
+        sql`${announcements.chapterId} IS NULL OR ${inArray(
+          announcements.chapterId,
+          db
+            .select({ chapterId: chapters.id })
+            .from(chapters)
+            .innerJoin(regions, eq(regions.id, chapters.regionId))
+            .where(
+              and(
+                eq(regions.code, region),
+                eq(regions.active, true),
+                eq(chapters.active, true),
+              ),
+            ),
+        )}`,
+      );
+    }
+    const rows = await db
+      .select({
+        id: announcements.id,
+        title: announcements.title,
+        body: announcements.body,
+        priority: announcements.priority,
+        timestamp: announcements.createdAt,
+        author: announcements.authorCallsign,
+        role: announcements.authorRole,
+        chapterId: announcements.chapterId,
+        pinned: announcements.pinned,
+        unread: sql<boolean>`${announcementReads.announcementId} IS NULL`,
+      })
+      .from(announcements)
+      .leftJoin(
+        announcementReads,
+        and(
+          eq(announcementReads.announcementId, announcements.id),
+          eq(announcementReads.memberUserId, member.authUserId),
+        ),
+      )
+      .where(and(...filters))
+      .orderBy(desc(announcements.pinned), desc(announcements.createdAt))
+      .limit(100);
+
+    return c.json({
+      announcements: rows.map((row) => ({
+        ...row,
+        timestamp: row.timestamp.toISOString(),
+      })),
+    });
+  },
+);
+
 app.post('/api/announcements/read-all', async (c) => {
   const member = c.get('member');
-  const unreadRows = await db
-    .select({ announcementId: announcements.id })
-    .from(announcements)
-    .leftJoin(
-      announcementReads,
-      and(
-        eq(announcementReads.announcementId, announcements.id),
-        eq(announcementReads.memberUserId, member.authUserId),
-      ),
-    )
-    .where(isNull(announcementReads.announcementId));
+  const updated = await db.transaction(async (transaction) => {
+    const unreadRows = await transaction
+      .select({ announcementId: announcements.id })
+      .from(announcements)
+      .leftJoin(
+        announcementReads,
+        and(
+          eq(announcementReads.announcementId, announcements.id),
+          eq(announcementReads.memberUserId, member.authUserId),
+        ),
+      )
+      .where(
+        and(
+          isNull(announcementReads.announcementId),
+          visibleAnnouncementsForMember(member.authUserId),
+        ),
+      );
 
-  if (unreadRows.length > 0) {
-    await db
+    if (unreadRows.length === 0) return 0;
+
+    const inserted = await transaction
       .insert(announcementReads)
       .values(
         unreadRows.map(({ announcementId }) => ({
@@ -416,10 +674,12 @@ app.post('/api/announcements/read-all', async (c) => {
           memberUserId: member.authUserId,
         })),
       )
-      .onConflictDoNothing();
-  }
+      .onConflictDoNothing()
+      .returning({ announcementId: announcementReads.announcementId });
+    return inserted.length;
+  });
 
-  return c.json({ updated: unreadRows.length });
+  return c.json({ updated });
 });
 
 const announcementInput = z
@@ -427,8 +687,102 @@ const announcementInput = z
     title: z.string().trim().min(1).max(120),
     body: z.string().trim().min(1).max(5000),
     priority: z.enum(['Urgent', 'General']),
+    chapterId: z.string().uuid().nullable().optional(),
   })
   .strict();
+
+async function deliverPendingPushes(
+  announcementId: string,
+  limit = 500,
+): Promise<{
+  attempted: number;
+  sent: number;
+  failed: number;
+  removed: number;
+}> {
+  const pending = await db
+    .select({
+      deliveryId: pushDeliveries.id,
+      subscriptionId: pushSubscriptions.id,
+      endpoint: pushSubscriptions.endpoint,
+      p256dh: pushSubscriptions.p256dh,
+      auth: pushSubscriptions.auth,
+      expirationTime: pushSubscriptions.expirationTime,
+      title: announcements.title,
+    })
+    .from(pushDeliveries)
+    .innerJoin(
+      pushSubscriptions,
+      eq(pushSubscriptions.id, pushDeliveries.subscriptionId),
+    )
+    .innerJoin(
+      announcements,
+      eq(announcements.id, pushDeliveries.announcementId),
+    )
+    .where(
+      and(
+        eq(pushDeliveries.announcementId, announcementId),
+        eq(pushDeliveries.status, 'Pending'),
+      ),
+    )
+    .orderBy(asc(pushDeliveries.createdAt))
+    .limit(limit);
+
+  let sent = 0;
+  let failed = 0;
+  let removed = 0;
+  for (let index = 0; index < pending.length; index += 20) {
+    const batch = pending.slice(index, index + 20);
+    const results = await Promise.all(
+      batch.map(async (delivery) => {
+        try {
+          await sendPushNotification(delivery, {
+            title: 'REACT Philippines',
+            body: delivery.title,
+            url: '/members.html',
+            tag: `ann-${announcementId.replace(/-/g, '').slice(0, 32)}`,
+          });
+          await db
+            .update(pushDeliveries)
+            .set({
+              status: 'Sent',
+              attempts: sql`${pushDeliveries.attempts} + 1`,
+              lastErrorCode: null,
+              sentAt: new Date(),
+            })
+            .where(eq(pushDeliveries.id, delivery.deliveryId));
+          return 'sent' as const;
+        } catch (error) {
+          const statusCode = getPushErrorStatus(error);
+          if (statusCode === 404 || statusCode === 410) {
+            await db
+              .delete(pushSubscriptions)
+              .where(eq(pushSubscriptions.id, delivery.subscriptionId));
+            return 'removed' as const;
+          }
+
+          await db
+            .update(pushDeliveries)
+            .set({
+              status: 'Failed',
+              attempts: sql`${pushDeliveries.attempts} + 1`,
+              lastErrorCode: statusCode ?? null,
+            })
+            .where(eq(pushDeliveries.id, delivery.deliveryId));
+          console.error('[pulangi-api] Push delivery failed', {
+            statusCode: statusCode ?? 'network-error',
+          });
+          return 'failed' as const;
+        }
+      }),
+    );
+    sent += results.filter((result) => result === 'sent').length;
+    failed += results.filter((result) => result === 'failed').length;
+    removed += results.filter((result) => result === 'removed').length;
+  }
+
+  return { attempted: pending.length, sent, failed, removed };
+}
 
 app.post(
   '/api/announcements',
@@ -437,15 +791,100 @@ app.post(
   async (c) => {
     const member = c.get('member');
     const input = c.req.valid('json');
-    const [created] = await db
-      .insert(announcements)
-      .values({
-        ...input,
-        authorUserId: member.authUserId,
-        authorCallsign: member.callsign,
-        authorRole: member.role,
-      })
-      .returning();
+    if (input.priority === 'Urgent' && !isPushConfigured) {
+      return c.json(
+        { error: 'Urgent announcements require configured Web Push keys.' },
+        503,
+      );
+    }
+
+    const chapterId = input.chapterId ?? null;
+    if (chapterId) {
+      const [chapter] = await db
+        .select({ id: chapters.id })
+        .from(chapters)
+        .innerJoin(regions, eq(regions.id, chapters.regionId))
+        .where(
+          and(
+            eq(chapters.id, chapterId),
+            eq(chapters.active, true),
+            eq(regions.active, true),
+          ),
+        )
+        .limit(1);
+
+      if (!chapter) {
+        return c.json({ error: 'An active chapter was not found.' }, 422);
+      }
+    }
+
+    const { created, queued } = await db.transaction(async (transaction) => {
+      const [created] = await transaction
+        .insert(announcements)
+        .values({
+          title: input.title,
+          body: input.body,
+          priority: input.priority,
+          chapterId,
+          authorUserId: member.authUserId,
+          authorCallsign: member.callsign,
+          authorRole: member.role,
+        })
+        .returning();
+
+      if (input.priority !== 'Urgent') return { created, queued: 0 };
+
+      const recipients = chapterId
+        ? await transaction
+            .select({ subscriptionId: pushSubscriptions.id })
+            .from(pushSubscriptions)
+            .innerJoin(
+              pulangiMembers,
+              and(
+                eq(pulangiMembers.authUserId, pushSubscriptions.memberUserId),
+                eq(pulangiMembers.active, true),
+              ),
+            )
+            .innerJoin(
+              memberChapters,
+              and(
+                eq(memberChapters.memberUserId, pulangiMembers.authUserId),
+                eq(memberChapters.chapterId, chapterId),
+              ),
+            )
+        : await transaction
+            .select({ subscriptionId: pushSubscriptions.id })
+            .from(pushSubscriptions)
+            .innerJoin(
+              pulangiMembers,
+              and(
+                eq(pulangiMembers.authUserId, pushSubscriptions.memberUserId),
+                eq(pulangiMembers.active, true),
+              ),
+            );
+
+      if (recipients.length > 0) {
+        await transaction
+          .insert(pushDeliveries)
+          .values(
+            recipients.map(({ subscriptionId }) => ({
+              announcementId: created.id,
+              subscriptionId,
+            })),
+          )
+          .onConflictDoNothing();
+      }
+
+      return { created, queued: recipients.length };
+    });
+
+    const push =
+      input.priority === 'Urgent'
+        ? {
+            queued,
+            ...(await deliverPendingPushes(created.id)),
+          }
+        : undefined;
 
     return c.json(
       {
@@ -457,12 +896,60 @@ app.post(
           timestamp: created.createdAt.toISOString(),
           author: created.authorCallsign,
           role: created.authorRole,
+          chapterId: created.chapterId,
           unread: true,
           pinned: created.pinned,
         },
+        ...(push ? { push } : {}),
       },
       201,
     );
+  },
+);
+
+const retryPushInput = z
+  .object({
+    announcementId: z.string().uuid(),
+  })
+  .strict();
+
+app.post(
+  '/api/push/deliveries/retry',
+  requireAdmin,
+  zValidator('json', retryPushInput),
+  async (c) => {
+    if (!isPushConfigured) {
+      return c.json({ error: 'Web Push is not configured.' }, 503);
+    }
+    const { announcementId } = c.req.valid('json');
+    const [announcement] = await db
+      .select({ id: announcements.id, priority: announcements.priority })
+      .from(announcements)
+      .where(eq(announcements.id, announcementId))
+      .limit(1);
+    if (!announcement) {
+      return c.json({ error: 'Announcement was not found.' }, 404);
+    }
+    if (announcement.priority !== 'Urgent') {
+      return c.json(
+        { error: 'Only urgent announcements have push deliveries.' },
+        422,
+      );
+    }
+
+    const retried = await db
+      .update(pushDeliveries)
+      .set({ status: 'Pending', lastErrorCode: null })
+      .where(
+        and(
+          eq(pushDeliveries.announcementId, announcementId),
+          eq(pushDeliveries.status, 'Failed'),
+        ),
+      )
+      .returning({ id: pushDeliveries.id });
+    const result = await deliverPendingPushes(announcementId);
+
+    return c.json({ retried: retried.length, ...result });
   },
 );
 
@@ -508,6 +995,389 @@ app.delete('/api/announcements/:id', requireAdmin, async (c) => {
   }
   return c.json({ deleted: true });
 });
+
+const incidentInput = z
+  .object({
+    chapterId: z.string().uuid().nullable().optional(),
+    title: z.string().trim().min(1).max(120),
+    severity: z.enum(['Low', 'Moderate', 'High', 'Critical']),
+    summary: z.string().trim().min(1).max(5000),
+    locationText: z.string().trim().min(1).max(255),
+    latitude: z.number().min(-90).max(90).nullable().optional(),
+    longitude: z.number().min(-180).max(180).nullable().optional(),
+  })
+  .strict()
+  .refine(
+    (input) =>
+      (input.latitude === undefined || input.latitude === null) ===
+      (input.longitude === undefined || input.longitude === null),
+    { message: 'Latitude and longitude must be provided together.' },
+  );
+
+const incidentUpdateInput = z
+  .object({
+    status: z.enum(['Draft', 'Monitoring', 'Active', 'Resolved']).optional(),
+    severity: z.enum(['Low', 'Moderate', 'High', 'Critical']).optional(),
+  })
+  .strict()
+  .refine((input) => input.status !== undefined || input.severity !== undefined);
+
+app.get('/api/incidents', async (c) => {
+  const member = c.get('member');
+  const rows = await db
+    .select({
+      id: incidents.id,
+      chapterId: incidents.chapterId,
+      title: incidents.title,
+      status: incidents.status,
+      severity: incidents.severity,
+      summary: incidents.summary,
+      locationText: incidents.locationText,
+      latitude: incidents.latitude,
+      longitude: incidents.longitude,
+      publishedAt: incidents.publishedAt,
+      createdAt: incidents.createdAt,
+      reporterCallsign: pulangiMembers.callsign,
+      acknowledged: sql<boolean>`${incidentAcknowledgements.incidentId} IS NOT NULL`,
+    })
+    .from(incidents)
+    .innerJoin(
+      pulangiMembers,
+      eq(pulangiMembers.authUserId, incidents.reportedBy),
+    )
+    .leftJoin(
+      incidentAcknowledgements,
+      and(
+        eq(incidentAcknowledgements.incidentId, incidents.id),
+        eq(incidentAcknowledgements.memberUserId, member.authUserId),
+      ),
+    )
+    .where(
+      and(
+        inArray(incidents.status, ['Monitoring', 'Active']),
+        isNotNull(incidents.publishedAt),
+        visibleIncidentsForMember(member.authUserId),
+      ),
+    )
+    .orderBy(desc(incidents.publishedAt))
+    .limit(100);
+
+  return c.json({
+    incidents: rows.map((row) => ({
+      ...row,
+      publishedAt: row.publishedAt?.toISOString() ?? null,
+      createdAt: row.createdAt.toISOString(),
+    })),
+  });
+});
+
+app.post(
+  '/api/incidents',
+  requireAdmin,
+  zValidator('json', incidentInput),
+  async (c) => {
+    const member = c.get('member');
+    const input = c.req.valid('json');
+    const chapterId = input.chapterId ?? null;
+    if (chapterId) {
+      const [chapter] = await db
+        .select({ id: chapters.id })
+        .from(chapters)
+        .innerJoin(regions, eq(regions.id, chapters.regionId))
+        .where(
+          and(
+            eq(chapters.id, chapterId),
+            eq(chapters.active, true),
+            eq(regions.active, true),
+          ),
+        )
+        .limit(1);
+
+      if (!chapter) {
+        return c.json({ error: 'An active chapter was not found.' }, 422);
+      }
+    }
+
+    const [created] = await db
+      .insert(incidents)
+      .values({
+        chapterId,
+        title: input.title,
+        severity: input.severity,
+        summary: input.summary,
+        locationText: input.locationText,
+        latitude: input.latitude ?? null,
+        longitude: input.longitude ?? null,
+        reportedBy: member.authUserId,
+      })
+      .returning();
+
+    return c.json(
+      {
+        incident: {
+          id: created.id,
+          chapterId: created.chapterId,
+          title: created.title,
+          status: created.status,
+          severity: created.severity,
+          summary: created.summary,
+          locationText: created.locationText,
+          latitude: created.latitude,
+          longitude: created.longitude,
+          publishedAt: null,
+          createdAt: created.createdAt.toISOString(),
+        },
+      },
+      201,
+    );
+  },
+);
+
+app.patch(
+  '/api/incidents/:id',
+  requireAdmin,
+  zValidator('json', incidentUpdateInput),
+  async (c) => {
+    const id = announcementIdInput.safeParse(c.req.param('id'));
+    if (!id.success) {
+      return c.json({ error: 'Incident ID is invalid.' }, 400);
+    }
+    const input = c.req.valid('json');
+    const [existing] = await db
+      .select({
+        id: incidents.id,
+        status: incidents.status,
+        publishedAt: incidents.publishedAt,
+      })
+      .from(incidents)
+      .where(eq(incidents.id, id.data))
+      .limit(1);
+    if (!existing) {
+      return c.json({ error: 'Incident was not found.' }, 404);
+    }
+    if (input.status === 'Resolved' && existing.status === 'Draft') {
+      return c.json(
+        { error: 'A draft incident must be published before resolution.' },
+        422,
+      );
+    }
+
+    const now = new Date();
+    const changes: {
+      status?: 'Draft' | 'Monitoring' | 'Active' | 'Resolved';
+      severity?: 'Low' | 'Moderate' | 'High' | 'Critical';
+      publishedAt?: Date | null;
+      verifiedBy?: string | null;
+      updatedAt: Date;
+    } = { updatedAt: now };
+    if (input.severity) changes.severity = input.severity;
+    if (input.status) {
+      changes.status = input.status;
+      changes.publishedAt =
+        input.status === 'Draft' ? null : (existing.publishedAt ?? now);
+      changes.verifiedBy =
+        input.status === 'Draft' ? null : c.get('member').authUserId;
+    }
+
+    const [updated] = await db
+      .update(incidents)
+      .set(changes)
+      .where(eq(incidents.id, id.data))
+      .returning();
+
+    return c.json({
+      incident: {
+        id: updated.id,
+        chapterId: updated.chapterId,
+        title: updated.title,
+        status: updated.status,
+        severity: updated.severity,
+        summary: updated.summary,
+        locationText: updated.locationText,
+        latitude: updated.latitude,
+        longitude: updated.longitude,
+        publishedAt: updated.publishedAt?.toISOString() ?? null,
+        createdAt: updated.createdAt.toISOString(),
+      },
+    });
+  },
+);
+
+app.post('/api/incidents/:id/acknowledge', async (c) => {
+  const id = announcementIdInput.safeParse(c.req.param('id'));
+  if (!id.success) {
+    return c.json({ error: 'Incident ID is invalid.' }, 400);
+  }
+  const member = c.get('member');
+  const [incident] = await db
+    .select({ id: incidents.id })
+    .from(incidents)
+    .where(
+      and(
+        eq(incidents.id, id.data),
+        inArray(incidents.status, ['Monitoring', 'Active']),
+        isNotNull(incidents.publishedAt),
+        visibleIncidentsForMember(member.authUserId),
+      ),
+    )
+    .limit(1);
+  if (!incident) {
+    return c.json({ error: 'Incident was not found.' }, 404);
+  }
+
+  const [acknowledgement] = await db
+    .insert(incidentAcknowledgements)
+    .values({ incidentId: incident.id, memberUserId: member.authUserId })
+    .onConflictDoNothing()
+    .returning({ acknowledgedAt: incidentAcknowledgements.acknowledgedAt });
+  if (acknowledgement) {
+    return c.json({
+      acknowledged: true,
+      acknowledgedAt: acknowledgement.acknowledgedAt.toISOString(),
+    });
+  }
+
+  const [existingAcknowledgement] = await db
+    .select({ acknowledgedAt: incidentAcknowledgements.acknowledgedAt })
+    .from(incidentAcknowledgements)
+    .where(
+      and(
+        eq(incidentAcknowledgements.incidentId, incident.id),
+        eq(incidentAcknowledgements.memberUserId, member.authUserId),
+      ),
+    )
+    .limit(1);
+
+  if (!existingAcknowledgement) {
+    throw new Error('Incident acknowledgement was not persisted.');
+  }
+  return c.json({
+    acknowledged: true,
+    acknowledgedAt: existingAcknowledgement.acknowledgedAt.toISOString(),
+  });
+});
+
+const pushSubscriptionInput = z
+  .object({
+    memberId: z.string().trim().min(1).max(32),
+    subscription: z
+      .object({
+        endpoint: z.string().url().refine(isAllowedPushEndpoint),
+        expirationTime: z
+          .number()
+          .int()
+          .positive()
+          .max(8_640_000_000_000_000)
+          .nullable()
+          .optional(),
+        keys: z
+          .object({
+            p256dh: z
+              .string()
+              .min(16)
+              .max(256)
+              .regex(/^[A-Za-z0-9_-]+$/),
+            auth: z
+              .string()
+              .min(16)
+              .max(256)
+              .regex(/^[A-Za-z0-9_-]+$/),
+          })
+          .strict(),
+      })
+      .strict(),
+  })
+  .strict();
+
+app.get('/api/push/public-key', (c) =>
+  c.json({ enabled: isPushConfigured, publicKey: vapidPublicKey }),
+);
+
+app.post(
+  '/api/push/subscriptions',
+  zValidator('json', pushSubscriptionInput),
+  async (c) => {
+    const member = c.get('member');
+    const { memberId, subscription } = c.req.valid('json');
+    if (memberId !== member.id) {
+      return c.json(
+        { error: 'A subscription can only be registered to your member ID.' },
+        403,
+      );
+    }
+
+    const expirationTime =
+      subscription.expirationTime == null
+        ? null
+        : new Date(subscription.expirationTime);
+    const saved = await db.transaction(async (transaction) => {
+      await transaction
+        .insert(pushSubscriptions)
+        .values({
+          memberUserId: member.authUserId,
+          endpoint: subscription.endpoint,
+          p256dh: subscription.keys.p256dh,
+          auth: subscription.keys.auth,
+          expirationTime,
+        })
+        .onConflictDoNothing({ target: pushSubscriptions.endpoint });
+
+      const [existing] = await transaction
+        .select({
+          id: pushSubscriptions.id,
+          memberUserId: pushSubscriptions.memberUserId,
+        })
+        .from(pushSubscriptions)
+        .where(eq(pushSubscriptions.endpoint, subscription.endpoint))
+        .limit(1);
+      if (!existing || existing.memberUserId !== member.authUserId) {
+        return false;
+      }
+
+      await transaction
+        .update(pushSubscriptions)
+        .set({
+          p256dh: subscription.keys.p256dh,
+          auth: subscription.keys.auth,
+          expirationTime,
+          updatedAt: new Date(),
+        })
+        .where(eq(pushSubscriptions.id, existing.id));
+      return true;
+    });
+
+    if (!saved) {
+      return c.json(
+        { error: 'That push endpoint is already registered to another member.' },
+        409,
+      );
+    }
+    return c.json({ subscribed: true });
+  },
+);
+
+const deletePushSubscriptionInput = z
+  .object({ endpoint: z.string().url().refine(isAllowedPushEndpoint) })
+  .strict();
+
+app.delete(
+  '/api/push/subscriptions',
+  zValidator('json', deletePushSubscriptionInput),
+  async (c) => {
+    const member = c.get('member');
+    const { endpoint } = c.req.valid('json');
+    const deleted = await db
+      .delete(pushSubscriptions)
+      .where(
+        and(
+          eq(pushSubscriptions.memberUserId, member.authUserId),
+          eq(pushSubscriptions.endpoint, endpoint),
+        ),
+      )
+      .returning({ id: pushSubscriptions.id });
+    return c.json({ removed: deleted.length > 0 });
+  },
+);
 
 app.onError((error, c) => {
   console.error('[pulangi-api] Request failed', error);

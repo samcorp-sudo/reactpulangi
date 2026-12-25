@@ -1,4 +1,4 @@
-# REACT Pulangi
+# REACT Philippines
 
 The member portal uses callsign/password accounts stored in Lakebase Postgres,
 a Neon Function for the member API, and per-member announcement read state.
@@ -65,23 +65,68 @@ npm run member:reset-password -- --callsign ABC-2
 The new password is entered without echoing to the terminal, and all of that
 member's existing sessions are revoked.
 
-Only active members can read the announcement feed. Only members with the
-`Admin` role can publish, pin, or delete announcements. Read status is saved per
-member.
+## Chapters, announcements, and incidents
+
+The national-network migration seeds the 17 Philippine administrative regions.
+Create chapters using the operator CLI and a direct database connection:
+
+```sh
+npm run chapter:create -- --region NCR --code MNL --name "Manila Chapter"
+```
+
+Optional flags are `--description`, `--coordinator-callsign`, and
+`--contact-url` (HTTPS only). Public clients can browse active regions and
+chapters with `GET /api/regions` and `GET /api/chapters?region=NCR`.
+
+Active members can read and update their chapter assignment through
+`GET /api/me/chapters` and `PATCH /api/me/chapters` with `{ "chapterId": "…" }`.
+Assignments are self-service and changing the primary chapter replaces the
+member's previous chapter assignments. The API applies chapter visibility
+server-side: national announcements reach every active member, while chapter
+announcements and incidents are visible only to members assigned to that
+active chapter. `GET /api/announcements` accepts `scope=all|national|chapter`
+and an optional region code; these filters never expand a member's visibility.
+
+Only active members can read announcements and published `Monitoring` or
+`Active` incidents. Only `Admin` members can publish, pin, or delete
+announcements, create incident drafts, publish/resolve incidents, or change
+incident severity. Members can acknowledge incidents through
+`POST /api/incidents/:id/acknowledge`. Announcement read-state updates and
+chapter assignment changes are transactional.
+
+## Push notifications
+
+Generate a VAPID pair once with `npx web-push generate-vapid-keys`. Keep
+`PULANGI_VAPID_PRIVATE_KEY` only in the ignored `.env.local` and Neon Function
+environment; never expose it through a `VITE_` variable. Set the public key,
+private key, and `PULANGI_VAPID_SUBJECT` together. `GET /api/push/public-key`
+returns the public key for future browser subscription UI.
+
+Authenticated members register and remove their own subscriptions using
+`POST` and `DELETE /api/push/subscriptions`. The server verifies the supplied
+member ID against the session, accepts only HTTPS endpoints from known browser
+push services, and never returns or logs subscription secrets. Publishing an
+urgent announcement creates transactional delivery records and sends to
+subscribed active members in the target chapter (or all active members for a
+national announcement). Failed deliveries are recorded; an Admin can retry
+them with `POST /api/push/deliveries/retry` and
+`{ "announcementId": "…" }`. Expired endpoints are removed automatically.
 
 ## Deploy
 
-The temporary Claimable Neon project must first be claimed by its owner.
-Functions cannot be deployed to an unclaimed project. After claiming and
-linking the project, set `PULANGI_ALLOWED_ORIGINS` in `.env.local` to the exact
-web origins that will call the API, then apply the config and deploy:
+After the Neon project is claimed and linked, set the API's exact allowed
+origins and all three VAPID values in `.env.local`. Function deployment fails
+if those production settings are missing. Then apply the schema migration and
+deploy:
 
 ```sh
 npm run db:migrate
-neon deploy
+neon deploy --env .env.local
 neon functions get pulangi
 ```
 
-Set `VITE_PULANGI_API_URL` to the Function's `invocation_url` before building
-the production frontend. Database credentials are used only by the API and are
-not bundled into the client.
+Set `VITE_PULANGI_API_URL` to the Function's `invocation_url` in the Vercel
+project's production environment variables, then redeploy the frontend. The
+production build now fails if this URL is missing instead of emitting a site
+whose `/api` requests end in Vercel's static 404. Database credentials are
+used only by the API and are not bundled into the client.

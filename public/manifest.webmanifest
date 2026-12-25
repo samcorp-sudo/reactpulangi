@@ -1,7 +1,7 @@
 {
-  "name": "REACT Pulangi Member Portal",
-  "short_name": "REACT Pulangi",
-  "description": "Member updates and announcements for REACT Pulangi.",
+  "name": "REACT Philippines Member Portal",
+  "short_name": "REACT Philippines",
+  "description": "Member updates and announcements for REACT Philippines.",
   "start_url": "/members.html",
   "scope": "/",
   "display": "standalone",

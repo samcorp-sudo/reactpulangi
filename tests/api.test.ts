@@ -25,6 +25,41 @@ test('rejects browser origins outside the configured allowlist', async () => {
   assert.equal(response.status, 403);
 });
 
+test('protects chapter assignments and incident routes with member auth', async () => {
+  const chapterResponse = await app.request('/api/me/chapters');
+  const incidentResponse = await app.request('/api/incidents');
+  const publishResponse = await app.request('/api/incidents', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: 'Test report',
+      severity: 'High',
+      summary: 'A test incident',
+      locationText: 'Test location',
+    }),
+  });
+
+  assert.equal(chapterResponse.status, 401);
+  assert.equal(incidentResponse.status, 401);
+  assert.equal(publishResponse.status, 401);
+});
+
+test('validates public chapter region filters before querying the database', async () => {
+  const response = await app.request('/api/chapters?region=lowercase');
+
+  assert.equal(response.status, 400);
+});
+
+test('exposes only the public push key and its availability state', async () => {
+  const response = await app.request('/api/push/public-key');
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    enabled: false,
+    publicKey: null,
+  });
+});
+
 test('allows an approved browser preflight without a user token', async () => {
   const response = await app.request('/api/announcements', {
     method: 'OPTIONS',

@@ -6,6 +6,12 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const apiUrl = env.VITE_PULANGI_API_URL || '';
 
+  if (mode === 'production' && !apiUrl) {
+    throw new Error(
+      'VITE_PULANGI_API_URL must be set to the deployed Pulangi API URL for production builds.',
+    );
+  }
+
   return {
     plugins: [react()],
     define: {

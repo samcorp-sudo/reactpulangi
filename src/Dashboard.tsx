@@ -9,11 +9,11 @@ const recentActivity = [
 export default function Dashboard() {
   return <>
     <header className="site-header dashboard-header">
-      <a className="brand" href="/" aria-label="REACT Pulangi home"><img className="brand-logo" src="/react-logo.jpg" alt="" /><span>REACT <b>PULANGI</b></span></a>
+      <a className="brand" href="/" aria-label="REACT Philippines home"><img className="brand-logo" src="/react-logo.jpg" alt="" /><span>REACT <b>PULANGI</b></span></a>
       <nav className="activity-page-nav" aria-label="Member navigation"><a className="current" href="/dashboard.html" aria-current="page">Dashboard</a><a href="/activities.html">Activities</a><a href="/#details">Group details</a><a href="/#connect">Support</a><a className="nav-cta" href="/members.html">Sign out <ArrowRight size={15} /></a></nav>
     </header>
     <main className="dashboard-page">
-      <div className="dashboard-welcome"><div><span className="eyebrow light">MEMBER SPACE · DEMO</span><h1>Welcome to your<br />community hub.</h1><p>A simple home for REACT Pulangi member updates and useful links.</p></div><div className="dashboard-welcome-mark"><Radio size={31} strokeWidth={1.4} /><span>LOCAL RESPONSE<br />CONNECTED</span></div></div>
+      <div className="dashboard-welcome"><div><span className="eyebrow light">MEMBER SPACE · DEMO</span><h1>Welcome to your<br />community hub.</h1><p>A simple home for REACT Philippines member updates and useful links.</p></div><div className="dashboard-welcome-mark"><Radio size={31} strokeWidth={1.4} /><span>LOCAL RESPONSE<br />CONNECTED</span></div></div>
       <div className="dashboard-content">
         <div className="dashboard-title"><div><span className="eyebrow">Member overview</span><h2>Your network at a glance.</h2></div><span className="dashboard-demo"><span /> PROTOTYPE CONTENT</span></div>
         <section className="dashboard-tiles" aria-label="Member shortcuts">
@@ -27,6 +27,6 @@ export default function Dashboard() {
         </section>
       </div>
     </main>
-    <footer className="activity-page-footer"><span>REACT Pulangi · Member dashboard prototype</span><a href="/">Back to home ↑</a></footer>
+    <footer className="activity-page-footer"><span>REACT Philippines · Member dashboard prototype</span><a href="/">Back to home ↑</a></footer>
   </>;
 }

@@ -399,7 +399,7 @@ function LoginView() {
       <section className="portal-login-card" aria-labelledby="login-heading">
         <div className="portal-login-brand">
           <img src="/react-logo.jpg" alt="" />
-          <span><strong>REACT Pulangi</strong><small>MEMBER PORTAL</small></span>
+          <span><strong>REACT Philippines</strong><small>MEMBER PORTAL</small></span>
         </div>
         <div className="portal-login-heading">
           <span className="portal-eyebrow">MEMBER ACCESS</span>
@@ -712,7 +712,7 @@ function AdminWorkspace({
       <div className="admin-workspace-heading">
         <span className="portal-eyebrow">ADMINISTRATION</span>
         <h1 id="admin-title">Announcement controls</h1>
-        <p>Publish and manage notices for the REACT Pulangi member group.</p>
+        <p>Publish and manage notices for the REACT Philippines member group.</p>
       </div>
       <form className="admin-publish-form" onSubmit={publish}>
         <div className="admin-form-heading">
@@ -973,10 +973,10 @@ function DashboardView() {
         <a
           className="portal-topbar-brand"
           href="/"
-          aria-label="REACT Pulangi home"
+          aria-label="REACT Philippines home"
         >
           <img className="portal-topbar-logo" src="/react-logo.jpg" alt="" />
-          <span>REACT Pulangi</span>
+          <span>REACT Philippines</span>
         </a>
         <div className="portal-member-controls">
           <span className="portal-member-id">
@@ -1158,7 +1158,7 @@ function DashboardView() {
                   For urgent situations, follow official local authority
                   instructions.
                 </span>
-                <span>REACT Pulangi · Member portal</span>
+                <span>REACT Philippines · Member portal</span>
               </footer>
             </>
           )}

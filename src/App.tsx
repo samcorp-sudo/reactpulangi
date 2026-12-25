@@ -3,6 +3,9 @@ import {
   ArrowDown,
   ArrowRight,
   Check,
+  Globe2,
+  MapPin,
+  Radio,
   Menu,
   X,
 } from "lucide-react";
@@ -29,13 +32,13 @@ const capabilities = [
 ];
 
 const specs = [
-  ["Network", "Community-led, locally focused"],
+  ["Network", "A nationwide REACT community"],
   ["What it supports", "Communication · preparedness · volunteer coordination"],
   ["Who it is for", "Neighbors, volunteers, and response partners"],
-  ["Where it starts", "Pulangi communities"],
+  ["Where it starts", "Every region of the Philippines"],
   [
     "How to join",
-    "Connect with the local group for current orientation details",
+    "Connect with your nearest chapter or regional coordinator",
   ],
 ];
 
@@ -50,11 +53,11 @@ function App() {
           className="brand"
           href="#home"
           onClick={closeMenu}
-          aria-label="REACT Pulangi home"
+          aria-label="REACT Philippines home"
         >
           <img className="brand-logo" src="/react-logo.jpg" alt="" />
           <span>
-            REACT <b>PULANGI</b>
+            REACT <b>PHILIPPINES</b>
           </span>
         </a>
         <button
@@ -81,6 +84,7 @@ function App() {
           <a href="#details" onClick={closeMenu}>
             Details
           </a>
+          <a href="#chapters" onClick={closeMenu}>Chapters</a>
           <a href="/members.html">Member login</a>
           <a className="nav-cta" href="#connect" onClick={closeMenu}>
             Get involved <ArrowRight size={15} />
@@ -105,7 +109,7 @@ function App() {
               <em>we prepare together.</em>
             </h1>
             <p>
-              Local people. Reliable communication. A more prepared Pulangi.
+              Local people. Reliable communication. A more prepared Philippines.
             </p>
             <div className="hero-actions">
               <a className="button accent" href="#network">
@@ -123,13 +127,13 @@ function App() {
         <section className="intro" id="network">
           <div className="intro-heading">
             <h2>
-              One local network.
+              One national network.
               <br />
               <span>More ways to be ready.</span>
             </h2>
             <p>
-              REACT Pulangi brings communication, preparedness, and volunteer
-              support into one community-led effort—built around the people who
+              REACT Philippines brings communication, preparedness, and volunteer
+              support together across chapters and regions—built around the people who
               know this place best.
             </p>
           </div>
@@ -152,6 +156,13 @@ function App() {
             ))}
           </div>
         </section>
+
+        <section className="national-section" aria-labelledby="national-heading">
+          <div className="national-copy"><span className="eyebrow">A network across the country</span><h2 id="national-heading">Local teams.<br /><span>National reach.</span></h2><p>Find the right chapter, receive verified updates for your area, and connect with responders who understand the communities they serve.</p></div>
+          <div className="national-grid"><article><Globe2 size={20} /><strong>17</strong><span>regions connected</span></article><article><MapPin size={20} /><strong>01</strong><span>national directory</span></article><article><Radio size={20} /><strong>24/7</strong><span>ready to coordinate</span></article></div>
+        </section>
+
+        <section className="chapters-section" id="chapters" aria-labelledby="chapters-heading"><div className="chapters-heading"><div><span className="eyebrow">Find your network</span><h2 id="chapters-heading">Chapters across<br /><span>the Philippines.</span></h2></div><p>Choose a regional starting point. Chapter details, coordinators, and schedules can be published here as each area comes online.</p></div><div className="chapter-grid"><a href="#connect"><span>LUZON</span><strong>Metro Manila & North Luzon</strong><ArrowRight size={15} /></a><a href="#connect"><span>VISAYAS</span><strong>Central & Eastern Visayas</strong><ArrowRight size={15} /></a><a href="#connect"><span>MINDANAO</span><strong>Mindanao chapters</strong><ArrowRight size={15} /></a></div></section>
 
         <section className="showcase" aria-label="How the network works">
           <div className="showcase-sticky">
@@ -252,7 +263,7 @@ function App() {
             </h2>
             <p>
               Interested in volunteering or learning more? Connect with the
-              Pulangi group and find your next step.
+              REACT chapter and find your next step.
             </p>
             <a className="button accent" href="#details">
               Explore group details <ArrowRight size={16} />
@@ -266,7 +277,7 @@ function App() {
         <a className="brand footer-brand" href="#home">
           <img className="brand-logo" src="/react-logo.jpg" alt="" />
           <span>
-            REACT <b>PULANGI</b>
+            REACT <b>PHILIPPINES</b>
           </span>
         </a>
         <div className="footer-columns">
@@ -284,7 +295,7 @@ function App() {
           <div>
             <span>ABOUT</span>
             <p>
-              Focused on local preparedness and volunteer service in Pulangi.
+              Connecting volunteer response teams and preparedness work across the Philippines.
             </p>
           </div>
         </div>

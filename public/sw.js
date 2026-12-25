@@ -53,7 +53,7 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('push', (event) => {
   let payload = {};
   try { payload = event.data ? event.data.json() : {}; } catch { payload = { body: event.data?.text() || '' }; }
-  const title = payload.title || 'REACT Pulangi update';
+  const title = payload.title || 'REACT Philippines update';
   const options = {
     body: payload.body || 'A new member announcement is available.',
     icon: '/react-icon-192.png',
