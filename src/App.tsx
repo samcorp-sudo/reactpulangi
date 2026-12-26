@@ -121,7 +121,7 @@ function App() {
             </div>
           
           </div>
-          <div className="hero-aside">PULANGI · PHILIPPINES</div>
+          <div className="hero-aside">NATIONWIDE · PHILIPPINES</div>
         </section>
 
         <section className="intro" id="network">
@@ -169,7 +169,7 @@ function App() {
             <div
               className="showcase-photo"
               role="img"
-              aria-label="Community members meet beside the Pulangi river"
+              aria-label="REACT volunteers coordinate in a Philippine community"
             />
             <div className="showcase-overlay" />
             <div className="showcase-copy">
@@ -187,7 +187,7 @@ function App() {
               </a>
             </div>
             <span className="showcase-caption">
-              PULANGI COMMUNITY · READINESS IN ACTION
+              REACT PHILIPPINES · READINESS IN ACTION
             </span>
           </div>
         </section>
@@ -300,7 +300,7 @@ function App() {
           </div>
         </div>
         <div className="footer-bottom">
-          <span>© REACT Pulangi · Community-led, locally focused</span>
+          <span>© REACT Philippines · Community-led, nationwide</span>
           <a href="#home">Back to top ↑</a>
         </div>
       </footer>
