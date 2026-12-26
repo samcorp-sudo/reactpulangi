@@ -1,5 +1,6 @@
 export type MemberRole = 'Admin' | 'Responder';
 export type Member = { id: string; callsign: string; role: MemberRole };
+export type PendingAccount = { callsign: string; createdAt: string };
 export type AnnouncementPriority = 'Urgent' | 'General';
 export type Announcement = {
   id: string;
@@ -87,6 +88,30 @@ export const portalApi = {
 
   async getMember(token: string) {
     const result = await request<{ member: Member }>('/me', token);
+    return result.member;
+  },
+
+  async getPendingAccounts(token: string) {
+    const result = await request<{ accounts: PendingAccount[] }>(
+      '/admin/pending-accounts',
+      token,
+    );
+    return result.accounts;
+  },
+
+  async approvePendingAccount(
+    token: string,
+    callsign: string,
+    memberId: string,
+  ) {
+    const result = await request<{ member: Member }>(
+      '/admin/pending-accounts/approve',
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify({ callsign, memberId }),
+      },
+    );
     return result.member;
   },
 

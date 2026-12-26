@@ -1350,6 +1350,77 @@ img.portal-topbar-logo {
 .admin-row-button.danger {
   color: var(--color-danger);
 }
+.pending-approvals {
+  margin-bottom: 34px;
+}
+.pending-approvals .admin-manage-heading {
+  align-items: center;
+}
+.pending-approval-help {
+  margin: -3px 0 12px;
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.pending-account-list {
+  display: grid;
+  gap: 8px;
+}
+.pending-account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-raised);
+}
+.pending-account-info h3 {
+  margin: 0 0 5px;
+  font-size: 12px;
+}
+.pending-account-info p,
+.pending-approval-status {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 9px;
+}
+.pending-account-actions {
+  display: flex;
+  align-items: end;
+  gap: 10px;
+}
+.pending-member-id {
+  display: grid;
+  gap: 5px;
+  color: var(--color-text-secondary);
+  font-size: 9px;
+  font-weight: 700;
+}
+.pending-member-id input {
+  width: 145px;
+  min-height: 37px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  color: var(--color-text-primary);
+  background: var(--color-input);
+  font: inherit;
+  font-size: 10px;
+}
+.pending-member-id input:focus {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 1px;
+}
+.pending-approval-message {
+  margin: 10px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 10px;
+}
+.pending-approval-message.is-error {
+  color: var(--color-danger);
+}
 @media (max-width: 760px) {
   .admin-workspace {
     padding-top: 20px;
@@ -1369,6 +1440,20 @@ img.portal-topbar-logo {
     max-width: 105px;
     text-align: right;
     line-height: 1.4;
+  }
+  .pending-account-row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .pending-account-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .pending-member-id {
+    flex: 1;
+  }
+  .pending-member-id input {
+    width: 100%;
   }
 }
 

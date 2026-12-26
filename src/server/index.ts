@@ -190,6 +190,17 @@ function isCallsignConflict(error: unknown): boolean {
   );
 }
 
+function isMemberIdConflict(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === '23505' &&
+    'constraint' in error &&
+    error.constraint === 'pulangi_members_member_id_unique'
+  );
+}
+
 app.post(
   '/api/auth/signup',
   zValidator('json', signupInput, (result, c) => {
@@ -470,6 +481,7 @@ app.use('/api/announcements', authenticateMember);
 app.use('/api/announcements/*', authenticateMember);
 app.use('/api/incidents', authenticateMember);
 app.use('/api/incidents/*', authenticateMember);
+app.use('/api/admin/*', authenticateMember);
 app.use('/api/push/subscriptions', authenticateMember);
 app.use('/api/push/deliveries/retry', authenticateMember);
 
@@ -477,6 +489,85 @@ app.get('/api/me', (c) => {
   const { id, callsign, role } = c.get('member');
   return c.json({ member: { id, callsign, role } });
 });
+
+app.get('/api/admin/pending-accounts', requireAdmin, async (c) => {
+  const accounts = await db
+    .select({
+      callsign: pulangiAccounts.callsign,
+      createdAt: pulangiAccounts.createdAt,
+    })
+    .from(pulangiAccounts)
+    .leftJoin(
+      pulangiMembers,
+      sql`${pulangiMembers.authUserId} = ${pulangiAccounts.id}::text`,
+    )
+    .where(isNull(pulangiMembers.authUserId))
+    .orderBy(asc(pulangiAccounts.createdAt));
+
+  return c.json({ accounts });
+});
+
+const approvePendingAccountInput = z
+  .object({
+    callsign: callsignInput,
+    memberId: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z0-9][A-Z0-9_-]{2,31}$/),
+  })
+  .strict();
+
+app.post(
+  '/api/admin/pending-accounts/approve',
+  requireAdmin,
+  zValidator('json', approvePendingAccountInput),
+  async (c) => {
+    const { callsign: rawCallsign, memberId } = c.req.valid('json');
+    const callsign = normalizeCallsign(rawCallsign);
+    const [account] = await db
+      .select({ id: pulangiAccounts.id, callsign: pulangiAccounts.callsign })
+      .from(pulangiAccounts)
+      .where(eq(pulangiAccounts.callsign, callsign))
+      .limit(1);
+
+    if (!account) {
+      return c.json({ error: 'The account was not found.' }, 404);
+    }
+
+    try {
+      const [member] = await db
+        .insert(pulangiMembers)
+        .values({
+          authUserId: account.id,
+          memberId,
+          callsign: account.callsign,
+          role: 'Responder',
+          active: true,
+        })
+        .onConflictDoNothing({ target: pulangiMembers.authUserId })
+        .returning({
+          id: pulangiMembers.memberId,
+          callsign: pulangiMembers.callsign,
+          role: pulangiMembers.role,
+        });
+
+      if (!member) {
+        return c.json(
+          { error: 'This account has already been approved.' },
+          409,
+        );
+      }
+
+      return c.json({ member }, 201);
+    } catch (error) {
+      if (isMemberIdConflict(error)) {
+        return c.json({ error: 'That member ID is already in use.' }, 409);
+      }
+      throw error;
+    }
+  },
+);
 
 app.get('/api/me/chapters', async (c) => {
   const member = c.get('member');

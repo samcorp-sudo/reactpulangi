@@ -29,6 +29,7 @@ import {
   AnnouncementPriority,
   ApiError,
   Member,
+  PendingAccount,
   portalApi,
 } from "./portal-api";
 import { isValidCallsign } from "./callsign";
@@ -652,11 +653,13 @@ function AnnouncementCard({
 
 function AdminWorkspace({
   announcements,
+  token,
   onCreate,
   onPin,
   onDelete,
 }: {
   announcements: Announcement[];
+  token: string | null;
   onCreate: (
     title: string,
     body: string,
@@ -670,6 +673,74 @@ function AdminWorkspace({
   const [priority, setPriority] = useState<AnnouncementPriority>("General");
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
+  const [pendingAccounts, setPendingAccounts] = useState<PendingAccount[]>([]);
+  const [pendingLoading, setPendingLoading] = useState(true);
+  const [pendingError, setPendingError] = useState("");
+  const [pendingReload, setPendingReload] = useState(0);
+  const [memberIds, setMemberIds] = useState<Record<string, string>>({});
+  const [approvingCallsign, setApprovingCallsign] = useState<string | null>(
+    null,
+  );
+  const [approvalError, setApprovalError] = useState("");
+  const [approvalNotice, setApprovalNotice] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    setPendingLoading(true);
+    setPendingError("");
+    portalApi
+      .getPendingAccounts(token ?? "")
+      .then((accounts) => {
+        if (active) setPendingAccounts(accounts);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setPendingError(
+            error instanceof Error
+              ? error.message
+              : "Could not load pending accounts.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setPendingLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, pendingReload]);
+
+  async function approveAccount(account: PendingAccount) {
+    const memberId = memberIds[account.callsign]?.trim().toUpperCase();
+    if (!memberId) {
+      setApprovalError("Enter a unique member ID before approving.");
+      setApprovalNotice("");
+      return;
+    }
+
+    setApprovingCallsign(account.callsign);
+    setApprovalError("");
+    setApprovalNotice("");
+    try {
+      const approved = await portalApi.approvePendingAccount(
+        token ?? "",
+        account.callsign,
+        memberId,
+      );
+      setPendingAccounts((current) =>
+        current.filter((pending) => pending.callsign !== account.callsign),
+      );
+      setApprovalNotice(
+        `${approved.callsign} approved as ${approved.id} with Responder access.`,
+      );
+    } catch (error) {
+      setApprovalError(
+        error instanceof Error ? error.message : "Could not approve account.",
+      );
+    } finally {
+      setApprovingCallsign(null);
+    }
+  }
 
   async function publish(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -711,9 +782,121 @@ function AdminWorkspace({
     <section className="admin-workspace" aria-labelledby="admin-title">
       <div className="admin-workspace-heading">
         <span className="portal-eyebrow">ADMINISTRATION</span>
-        <h1 id="admin-title">Announcement controls</h1>
-        <p>Publish and manage notices for the REACT Philippines member group.</p>
+        <h1 id="admin-title">Admin tools</h1>
+        <p>Approve member access and manage REACT Philippines announcements.</p>
       </div>
+      <section
+        className="pending-approvals"
+        aria-labelledby="pending-accounts-heading"
+      >
+        <div className="admin-manage-heading">
+          <div>
+            <span className="portal-eyebrow">MEMBER ACCESS</span>
+            <h2 id="pending-accounts-heading">
+              Pending accounts <span>{pendingAccounts.length}</span>
+            </h2>
+          </div>
+          <button
+            type="button"
+            className="portal-refresh"
+            onClick={() => setPendingReload((current) => current + 1)}
+            disabled={pendingLoading}
+          >
+            <RefreshCw
+              size={14}
+              className={pendingLoading ? "refreshing" : ""}
+            />
+            Refresh
+          </button>
+        </div>
+        <p className="pending-approval-help">
+          Enter a unique member ID for each signup. Approved accounts receive
+          Responder access.
+        </p>
+        {pendingError ? (
+          <div className="feed-error" role="alert">
+            <AlertTriangle size={19} />
+            <p>{pendingError}</p>
+            <button
+              type="button"
+              onClick={() => setPendingReload((current) => current + 1)}
+            >
+              Try again
+            </button>
+          </div>
+        ) : pendingLoading ? (
+          <p className="pending-approval-status" role="status">
+            Loading pending accounts…
+          </p>
+        ) : pendingAccounts.length === 0 ? (
+          <div className="feed-empty">
+            <ShieldCheck size={21} />
+            <h3>No accounts waiting for approval.</h3>
+            <p>New callsign registrations will appear here.</p>
+          </div>
+        ) : (
+          <div className="pending-account-list">
+            {pendingAccounts.map((account) => (
+              <article
+                className="pending-account-row"
+                key={account.callsign}
+              >
+                <div className="pending-account-info">
+                  <h3>{account.callsign}</h3>
+                  <p>
+                    Registered{" "}
+                    <time dateTime={account.createdAt}>
+                      {new Date(account.createdAt).toLocaleDateString()}
+                    </time>
+                  </p>
+                </div>
+                <div className="pending-account-actions">
+                  <label className="pending-member-id">
+                    <span>Member ID</span>
+                    <input
+                      value={memberIds[account.callsign] ?? ""}
+                      onChange={(event) =>
+                        setMemberIds((current) => ({
+                          ...current,
+                          [account.callsign]: event.target.value.toUpperCase(),
+                        }))
+                      }
+                      maxLength={32}
+                      placeholder="e.g. RPH-002"
+                      autoComplete="off"
+                      disabled={approvingCallsign !== null}
+                    />
+                  </label>
+                  <button
+                    className="admin-publish-button"
+                    type="button"
+                    onClick={() => void approveAccount(account)}
+                    disabled={
+                      approvingCallsign !== null ||
+                      !memberIds[account.callsign]?.trim()
+                    }
+                  >
+                    {approvingCallsign === account.callsign
+                      ? "Approving…"
+                      : "Approve"}
+                    <Check size={15} />
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+        {approvalError && (
+          <p className="pending-approval-message is-error" role="alert">
+            {approvalError}
+          </p>
+        )}
+        {approvalNotice && (
+          <p className="pending-approval-message" role="status">
+            {approvalNotice}
+          </p>
+        )}
+      </section>
       <form className="admin-publish-form" onSubmit={publish}>
         <div className="admin-form-heading">
           <div>
@@ -1051,6 +1234,7 @@ function DashboardView() {
           {workspace === "admin" && user?.role === "Admin" ? (
             <AdminWorkspace
               announcements={announcements}
+              token={token}
               onCreate={createAnnouncement}
               onPin={togglePinned}
               onDelete={deleteAnnouncement}

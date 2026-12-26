@@ -44,6 +44,21 @@ test('protects chapter assignments and incident routes with member auth', async 
   assert.equal(publishResponse.status, 401);
 });
 
+test('protects pending account approval routes with member authentication', async () => {
+  const listResponse = await app.request('/api/admin/pending-accounts');
+  const approveResponse = await app.request(
+    '/api/admin/pending-accounts/approve',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ callsign: 'REACT-01', memberId: 'RPH-001' }),
+    },
+  );
+
+  assert.equal(listResponse.status, 401);
+  assert.equal(approveResponse.status, 401);
+});
+
 test('validates public chapter region filters before querying the database', async () => {
   const response = await app.request('/api/chapters?region=lowercase');
 

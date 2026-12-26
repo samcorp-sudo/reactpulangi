@@ -44,8 +44,10 @@ Run the API boundary tests with `npm test`.
 
 Members create accounts with a unique 2–10 character callsign and a password
 of at least 8 characters; no name or email is collected. Account creation does
-not grant portal access. A group administrator must verify the member and grant
-their role to the registered callsign:
+not grant portal access. Admins can approve registered callsigns from the
+member dashboard's **Admin tools**. Approval requires a unique member ID and
+grants the account the `Responder` role. Existing operator grants remain
+available from the command line:
 
 ```sh
 npm run member:grant -- --callsign ABC-1 --member-id RPH-001 --role Admin
@@ -53,7 +55,7 @@ npm run member:grant -- --callsign ABC-2 --member-id RPH-002
 ```
 
 The first Admin grant must be performed by the project owner after creating
-their callsign account. Later grants require the private
+their callsign account. Later command-line grants require the private
 `DATABASE_URL_UNPOOLED` connection string. Never put that value in browser code
 or commit it. Since accounts have no email address, a project operator resets a
 forgotten password in a private terminal:
