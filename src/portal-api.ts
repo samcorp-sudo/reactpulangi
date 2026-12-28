@@ -1,6 +1,20 @@
-export type MemberRole = 'Admin' | 'Responder';
+export type MemberRole = 'Admin' | 'ChapterAdmin' | 'Responder';
 export type Member = { id: string; callsign: string; role: MemberRole };
-export type PendingAccount = { callsign: string; createdAt: string };
+export type ChapterOption = {
+  id: string;
+  code: string;
+  name: string;
+  regionCode: string;
+  regionName: string;
+};
+export type PendingAccount = {
+  callsign: string;
+  createdAt: string;
+  chapterId: string | null;
+  chapterName: string | null;
+  regionCode: string | null;
+  regionName: string | null;
+};
 export type AnnouncementPriority = 'Urgent' | 'General';
 export type Announcement = {
   id: string;
@@ -62,10 +76,18 @@ async function request<T>(
 }
 
 export const portalApi = {
-  async createAccount(callsign: string, password: string) {
+  async getChapters() {
+    const result = await request<{ chapters: ChapterOption[] }>(
+      '/chapters',
+      null,
+    );
+    return result.chapters;
+  },
+
+  async createAccount(callsign: string, password: string, chapterId: string) {
     await request<{ message: string }>('/auth/signup', null, {
       method: 'POST',
-      body: JSON.stringify({ callsign, password }),
+      body: JSON.stringify({ callsign, password, chapterId }),
     });
   },
 

@@ -101,7 +101,8 @@
   font-size: 11px;
   font-weight: 700;
 }
-.portal-field input {
+.portal-field input,
+.portal-field select {
   width: 100%;
   height: 43px;
   padding: 0 12px;
@@ -111,11 +112,27 @@
   background: var(--color-input);
   font-size: 12px;
 }
+.portal-field select {
+  font-family: inherit;
+}
 .portal-field input::placeholder {
   color: var(--color-text-muted);
 }
 .portal-field input[aria-invalid="true"] {
   border-color: var(--color-danger);
+}
+.portal-field select[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+.chapter-signup-status,
+.chapter-signup-error {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.chapter-signup-error {
+  color: var(--color-danger);
 }
 .portal-password-wrap {
   position: relative;
@@ -1385,6 +1402,11 @@ img.portal-topbar-logo {
   margin: 0;
   color: var(--color-text-muted);
   font-size: 9px;
+}
+.pending-account-info .pending-account-chapter {
+  margin-bottom: 4px;
+  color: var(--color-text-secondary);
+  font-weight: 700;
 }
 .pending-account-actions {
   display: flex;

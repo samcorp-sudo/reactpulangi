@@ -22,6 +22,20 @@
       "when": 1798156800001,
       "tag": "0002_national_network",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798473600000,
+      "tag": "0003_chapter_signup_approval",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798473600001,
+      "tag": "0004_provisional_regional_chapters",
+      "breakpoints": true
     }
   ]
 }

@@ -102,6 +102,7 @@ test('rejects callsigns longer than ten characters before database access', asyn
     body: JSON.stringify({
       callsign: 'REACTCALL11',
       password: 'A secure password',
+      chapterId: '00000000-0000-4000-8000-000000000000',
     }),
   });
 
@@ -117,6 +118,20 @@ test('rejects callsign characters outside the allowed format', async () => {
     },
     body: JSON.stringify({
       callsign: 'REACT 01',
+      password: 'A secure password',
+      chapterId: '00000000-0000-4000-8000-000000000000',
+    }),
+  });
+
+  assert.equal(response.status, 400);
+});
+
+test('requires a chapter when creating an account', async () => {
+  const response = await app.request('/api/auth/signup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      callsign: 'REACT-01',
       password: 'A secure password',
     }),
   });

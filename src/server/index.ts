@@ -27,6 +27,7 @@ import {
   announcementReads,
   announcements,
   chapters,
+  chapterAdmins,
   incidentAcknowledgements,
   incidents,
   memberChapters,
@@ -65,7 +66,7 @@ type Member = {
   id: string;
   authUserId: string;
   callsign: string;
-  role: 'Admin' | 'Responder';
+  role: 'Admin' | 'ChapterAdmin' | 'Responder';
 };
 
 type ApiEnvironment = {
@@ -170,6 +171,7 @@ const signupInput = z
   .object({
     callsign: callsignInput,
     password: z.string().min(8).max(128),
+    chapterId: z.string().uuid(),
   })
   .strict();
 const loginInput = z
@@ -208,15 +210,36 @@ app.post(
       return c.json(
         {
           error:
-            'Use a 2–10 character callsign and a password of at least 8 characters.',
+            'Choose a chapter, use a 2–10 character callsign, and enter a password of at least 8 characters.',
         },
         400,
       );
     }
   }),
   async (c) => {
-    const { callsign: rawCallsign, password } = c.req.valid('json');
+    const {
+      callsign: rawCallsign,
+      password,
+      chapterId,
+    } = c.req.valid('json');
     const callsign = normalizeCallsign(rawCallsign);
+    const [chapter] = await db
+      .select({ id: chapters.id })
+      .from(chapters)
+      .innerJoin(regions, eq(regions.id, chapters.regionId))
+      .where(
+        and(
+          eq(chapters.id, chapterId),
+          eq(chapters.active, true),
+          eq(regions.active, true),
+        ),
+      )
+      .limit(1);
+
+    if (!chapter) {
+      return c.json({ error: 'Choose an active chapter.' }, 422);
+    }
+
     const credentials = await hashPassword(password);
 
     try {
@@ -224,6 +247,7 @@ app.post(
         callsign,
         passwordSalt: credentials.salt,
         passwordHash: credentials.hash,
+        requestedChapterId: chapter.id,
       });
     } catch (error) {
       if (isCallsignConflict(error)) {
@@ -235,7 +259,7 @@ app.post(
     return c.json(
       {
         message:
-          'Account created. A REACT Philippines administrator must activate your member access before you can sign in.',
+          'Account created. The selected chapter admin must approve your member access before you can sign in.',
       },
       201,
     );
@@ -446,6 +470,19 @@ const requireAdmin: MiddlewareHandler<ApiEnvironment> = async (c, next) => {
   await next();
 };
 
+const requireChapterApprover: MiddlewareHandler<ApiEnvironment> = async (
+  c,
+  next,
+) => {
+  if (
+    c.get('member').role !== 'Admin' &&
+    c.get('member').role !== 'ChapterAdmin'
+  ) {
+    return c.json({ error: 'Chapter administrator access is required.' }, 403);
+  }
+  await next();
+};
+
 function activeChapterIdsForMember(memberUserId: string) {
   return db
     .select({ chapterId: memberChapters.chapterId })
@@ -459,6 +496,21 @@ function activeChapterIdsForMember(memberUserId: string) {
         eq(regions.active, true),
       ),
     );
+}
+
+function activeAdminChapterIdsForMember(memberUserId: string) {
+    return db
+      .select({ chapterId: chapterAdmins.chapterId })
+      .from(chapterAdmins)
+      .innerJoin(chapters, eq(chapters.id, chapterAdmins.chapterId))
+      .innerJoin(regions, eq(regions.id, chapters.regionId))
+      .where(
+        and(
+          eq(chapterAdmins.memberUserId, memberUserId),
+          eq(chapters.active, true),
+          eq(regions.active, true),
+        ),
+      );
 }
 
 function visibleAnnouncementsForMember(memberUserId: string) {
@@ -490,22 +542,43 @@ app.get('/api/me', (c) => {
   return c.json({ member: { id, callsign, role } });
 });
 
-app.get('/api/admin/pending-accounts', requireAdmin, async (c) => {
-  const accounts = await db
-    .select({
-      callsign: pulangiAccounts.callsign,
-      createdAt: pulangiAccounts.createdAt,
-    })
-    .from(pulangiAccounts)
-    .leftJoin(
-      pulangiMembers,
-      sql`${pulangiMembers.authUserId} = ${pulangiAccounts.id}::text`,
-    )
-    .where(isNull(pulangiMembers.authUserId))
-    .orderBy(asc(pulangiAccounts.createdAt));
+app.get(
+  '/api/admin/pending-accounts',
+  requireChapterApprover,
+  async (c) => {
+    const member = c.get('member');
+    const accounts = await db
+      .select({
+        callsign: pulangiAccounts.callsign,
+        createdAt: pulangiAccounts.createdAt,
+        chapterId: chapters.id,
+        chapterName: chapters.name,
+        regionCode: regions.code,
+        regionName: regions.name,
+      })
+      .from(pulangiAccounts)
+      .leftJoin(
+        pulangiMembers,
+        sql`${pulangiMembers.authUserId} = ${pulangiAccounts.id}::text`,
+      )
+      .leftJoin(chapters, eq(chapters.id, pulangiAccounts.requestedChapterId))
+      .leftJoin(regions, eq(regions.id, chapters.regionId))
+      .where(
+        and(
+          isNull(pulangiMembers.authUserId),
+          member.role === 'ChapterAdmin'
+            ? inArray(
+                pulangiAccounts.requestedChapterId,
+                activeAdminChapterIdsForMember(member.authUserId),
+              )
+            : undefined,
+        ),
+      )
+      .orderBy(asc(pulangiAccounts.createdAt));
 
-  return c.json({ accounts });
-});
+    return c.json({ accounts });
+  },
+);
 
 const approvePendingAccountInput = z
   .object({
@@ -520,46 +593,115 @@ const approvePendingAccountInput = z
 
 app.post(
   '/api/admin/pending-accounts/approve',
-  requireAdmin,
+  requireChapterApprover,
   zValidator('json', approvePendingAccountInput),
   async (c) => {
     const { callsign: rawCallsign, memberId } = c.req.valid('json');
     const callsign = normalizeCallsign(rawCallsign);
-    const [account] = await db
-      .select({ id: pulangiAccounts.id, callsign: pulangiAccounts.callsign })
-      .from(pulangiAccounts)
-      .where(eq(pulangiAccounts.callsign, callsign))
-      .limit(1);
-
-    if (!account) {
-      return c.json({ error: 'The account was not found.' }, 404);
-    }
-
     try {
-      const [member] = await db
-        .insert(pulangiMembers)
-        .values({
-          authUserId: account.id,
-          memberId,
-          callsign: account.callsign,
-          role: 'Responder',
-          active: true,
-        })
-        .onConflictDoNothing({ target: pulangiMembers.authUserId })
-        .returning({
-          id: pulangiMembers.memberId,
-          callsign: pulangiMembers.callsign,
-          role: pulangiMembers.role,
-        });
+      const result = await db.transaction(async (tx) => {
+        const [account] = await tx
+          .select({
+            id: pulangiAccounts.id,
+            callsign: pulangiAccounts.callsign,
+            chapterId: pulangiAccounts.requestedChapterId,
+          })
+          .from(pulangiAccounts)
+          .where(eq(pulangiAccounts.callsign, callsign))
+          .limit(1);
 
-      if (!member) {
+        if (!account) return { error: 'not-found' as const };
+
+        const approver = c.get('member');
+        if (approver.role === 'Admin' && account.chapterId) {
+          const [requestedChapter] = await tx
+            .select({ id: chapters.id })
+            .from(chapters)
+            .innerJoin(regions, eq(regions.id, chapters.regionId))
+            .where(
+              and(
+                eq(chapters.id, account.chapterId),
+                eq(chapters.active, true),
+                eq(regions.active, true),
+              ),
+            )
+            .limit(1);
+          if (!requestedChapter) {
+            return { error: 'inactive-chapter' as const };
+          }
+        }
+
+        if (approver.role === 'ChapterAdmin') {
+          if (!account.chapterId) return { error: 'forbidden' as const };
+          const [assignment] = await tx
+            .select({ chapterId: chapterAdmins.chapterId })
+            .from(chapterAdmins)
+            .innerJoin(chapters, eq(chapters.id, chapterAdmins.chapterId))
+            .innerJoin(regions, eq(regions.id, chapters.regionId))
+            .where(
+              and(
+                eq(chapterAdmins.memberUserId, approver.authUserId),
+                eq(chapterAdmins.chapterId, account.chapterId),
+                eq(chapters.active, true),
+                eq(regions.active, true),
+              ),
+            )
+            .limit(1);
+          if (!assignment) return { error: 'forbidden' as const };
+        }
+
+        const [approved] = await tx
+          .insert(pulangiMembers)
+          .values({
+            authUserId: account.id,
+            memberId,
+            callsign: account.callsign,
+            role: 'Responder',
+            active: true,
+          })
+          .onConflictDoNothing({ target: pulangiMembers.authUserId })
+          .returning({
+            id: pulangiMembers.memberId,
+            callsign: pulangiMembers.callsign,
+            role: pulangiMembers.role,
+          });
+
+        if (!approved) return { error: 'already-approved' as const };
+
+        if (account.chapterId) {
+          await tx.insert(memberChapters).values({
+            memberUserId: account.id,
+            chapterId: account.chapterId,
+            isPrimary: true,
+          });
+        }
+
+        return { member: approved };
+      });
+
+      if ('error' in result) {
+        if (result.error === 'not-found') {
+          return c.json({ error: 'The account was not found.' }, 404);
+        }
+        if (result.error === 'forbidden') {
+          return c.json(
+            { error: 'This account is not assigned to your chapter.' },
+            403,
+          );
+        }
+        if (result.error === 'inactive-chapter') {
+          return c.json(
+            { error: 'The requested chapter is no longer active.' },
+            422,
+          );
+        }
         return c.json(
           { error: 'This account has already been approved.' },
           409,
         );
       }
 
-      return c.json({ member }, 201);
+      return c.json({ member: result.member }, 201);
     } catch (error) {
       if (isMemberIdConflict(error)) {
         return c.json({ error: 'That member ID is already in use.' }, 409);

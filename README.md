@@ -43,19 +43,25 @@ Run the API boundary tests with `npm test`.
 ## Member access
 
 Members create accounts with a unique 2–10 character callsign and a password
-of at least 8 characters; no name or email is collected. Account creation does
-not grant portal access. Admins can approve registered callsigns from the
-member dashboard's **Admin tools**. Approval requires a unique member ID and
-grants the account the `Responder` role. Existing operator grants remain
-available from the command line:
+of at least 8 characters, and select an active chapter; no name or email is
+collected. Account creation does not grant portal access. Chapter admins see
+and approve only signup requests for their assigned chapters from the member
+dashboard's **Admin tools**. Approval requires a unique member ID, assigns the
+member to the requested chapter, and grants the `Responder` role. A global
+`Admin` can approve requests across all chapters. Existing operator grants
+remain available from the command line:
 
 ```sh
 npm run member:grant -- --callsign ABC-1 --member-id RPH-001 --role Admin
 npm run member:grant -- --callsign ABC-2 --member-id RPH-002
+npm run member:grant -- --callsign ABC-3 --member-id RPH-003 --role ChapterAdmin --chapter-id CHAPTER-UUID
 ```
 
-The first Admin grant must be performed by the project owner after creating
-their callsign account. Later command-line grants require the private
+The first global Admin grant must be performed by the project owner after
+creating their callsign account. Assign a chapter admin only after creating
+the chapter and account. The command validates the chapter assignment and
+records a separate chapter-admin permission without changing the member's
+chapter memberships. Command-line grants require the private
 `DATABASE_URL_UNPOOLED` connection string. Never put that value in browser code
 or commit it. Since accounts have no email address, a project operator resets a
 forgotten password in a private terminal:
@@ -69,8 +75,12 @@ member's existing sessions are revoked.
 
 ## Chapters, announcements, and incidents
 
-The national-network migration seeds the 17 Philippine administrative regions.
-Create chapters using the operator CLI and a direct database connection:
+The migrations seed the 17 Philippine administrative regions and create one
+clearly labeled provisional signup chapter per region. These placeholders let
+members select a region while local chapter details and coordinators are being
+verified. Replace them with confirmed chapter information as it becomes
+available. Additional chapters can be created using the operator CLI and a
+direct database connection:
 
 ```sh
 npm run chapter:create -- --region NCR --code MNL --name "Manila Chapter"
@@ -90,9 +100,10 @@ active chapter. `GET /api/announcements` accepts `scope=all|national|chapter`
 and an optional region code; these filters never expand a member's visibility.
 
 Only active members can read announcements and published `Monitoring` or
-`Active` incidents. Only `Admin` members can publish, pin, or delete
+`Active` incidents. Only global `Admin` members can publish, pin, or delete
 announcements, create incident drafts, publish/resolve incidents, or change
-incident severity. Members can acknowledge incidents through
+incident severity. Chapter admins can approve signup requests only for
+chapters assigned to them. Members can acknowledge incidents through
 `POST /api/incidents/:id/acknowledge`. Announcement read-state updates and
 chapter assignment changes are transactional.
 

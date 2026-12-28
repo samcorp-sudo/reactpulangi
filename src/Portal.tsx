@@ -28,6 +28,7 @@ import {
   Announcement,
   AnnouncementPriority,
   ApiError,
+  ChapterOption,
   Member,
   PendingAccount,
   portalApi,
@@ -41,7 +42,11 @@ type AuthContextValue = {
   loading: boolean;
   authNotice: string;
   login: (callsign: string, password: string) => Promise<void>;
-  createAccount: (callsign: string, password: string) => Promise<void>;
+  createAccount: (
+    callsign: string,
+    password: string,
+    chapterId: string,
+  ) => Promise<void>;
   logout: () => Promise<void>;
 };
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -110,10 +115,14 @@ function AuthProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function createAccount(callsign: string, password: string) {
-    await portalApi.createAccount(callsign, password);
+  async function createAccount(
+    callsign: string,
+    password: string,
+    chapterId: string,
+  ) {
+    await portalApi.createAccount(callsign, password, chapterId);
     setAuthNotice(
-      "Account created. A group administrator must activate your member access before you can sign in.",
+      "Signup request sent. The selected chapter administrator must approve your member access before you can sign in.",
     );
   }
 
@@ -342,10 +351,17 @@ function LoginView() {
   const [mode, setMode] = useState<"signIn" | "signUp">("signIn");
   const [callsign, setCallsign] = useState("");
   const [password, setPassword] = useState("");
+  const [chapterId, setChapterId] = useState("");
+  const [chapters, setChapters] = useState<ChapterOption[]>([]);
+  const [chaptersLoading, setChaptersLoading] = useState(false);
+  const [chaptersError, setChaptersError] = useState("");
+  const [chaptersLoaded, setChaptersLoaded] = useState(false);
+  const [chapterLoadRetry, setChapterLoadRetry] = useState(0);
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState<{
     callsign?: string;
     password?: string;
+    chapter?: string;
     form?: string;
   }>({});
   const [loading, setLoading] = useState(false);
@@ -355,6 +371,41 @@ function LoginView() {
     callsignInputRef.current?.focus();
   }, []);
 
+  useEffect(() => {
+    if (mode !== "signUp" || chaptersLoaded) return;
+    let active = true;
+    setChaptersLoading(true);
+    setChaptersError("");
+    portalApi
+      .getChapters()
+      .then((activeChapters) => {
+        if (active) {
+          setChapters(activeChapters);
+          setChaptersLoaded(true);
+          if (!activeChapters.length) {
+            setChaptersError(
+              "There are no active chapters available for signup yet.",
+            );
+          }
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setChaptersError(
+            error instanceof Error
+              ? error.message
+              : "Could not load available chapters.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setChaptersLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [mode, chaptersLoaded, chapterLoadRetry]);
+
   function validate() {
     const next: typeof errors = {};
     if (!isValidCallsign(callsign)) {
@@ -363,6 +414,9 @@ function LoginView() {
     if (!password) next.password = "Enter your password.";
     else if (mode === "signUp" && password.length < 8) {
       next.password = "Use at least 8 characters.";
+    }
+    if (mode === "signUp" && !chapterId) {
+      next.chapter = "Choose the chapter where you want to join.";
     }
     return next;
   }
@@ -377,7 +431,11 @@ function LoginView() {
     setErrors({});
     try {
       if (mode === "signUp") {
-        await createAccount(callsign.trim().toUpperCase(), password);
+        await createAccount(
+          callsign.trim().toUpperCase(),
+          password,
+          chapterId,
+        );
         setMode("signIn");
         setPassword("");
       } else {
@@ -505,6 +563,72 @@ function LoginView() {
             )}
           </div>
 
+          {mode === "signUp" && (
+            <div className="portal-field">
+              <label htmlFor="portal-chapter">Chapter</label>
+              {chaptersLoading ? (
+                <p className="chapter-signup-status" role="status">
+                  Loading active chapters…
+                </p>
+              ) : chaptersError ? (
+                <>
+                  <p className="chapter-signup-error" role="alert">
+                    {chaptersError}
+                  </p>
+                  <button
+                    className="portal-text-button"
+                    type="button"
+                    onClick={() => {
+                      setChaptersLoaded(false);
+                      setChapterLoadRetry((current) => current + 1);
+                    }}
+                  >
+                    Try loading chapters again
+                  </button>
+                </>
+              ) : (
+                <>
+                  <select
+                    id="portal-chapter"
+                    value={chapterId}
+                    onChange={(event) => {
+                      setChapterId(event.target.value);
+                      setErrors((current) => ({
+                        ...current,
+                        chapter: undefined,
+                        form: undefined,
+                      }));
+                    }}
+                    aria-invalid={Boolean(errors.chapter)}
+                    aria-describedby={
+                      errors.chapter ? "chapter-error" : "chapter-help"
+                    }
+                    required
+                  >
+                    <option value="">Choose your chapter</option>
+                    {chapters.map((chapter) => (
+                      <option key={chapter.id} value={chapter.id}>
+                        {chapter.regionCode} · {chapter.name}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="chapter-signup-status" id="chapter-help">
+                    This chapter's admin will review your signup.
+                  </span>
+                </>
+              )}
+              {errors.chapter && (
+                <span
+                  className="portal-error"
+                  id="chapter-error"
+                  aria-live="polite"
+                >
+                  {errors.chapter}
+                </span>
+              )}
+            </div>
+          )}
+
           {errors.form && (
             <p className="portal-form-error" role="alert">
               <AlertTriangle size={15} />
@@ -515,7 +639,12 @@ function LoginView() {
           <button
             className="portal-submit"
             type="submit"
-            disabled={loading || authLoading}
+            disabled={
+              loading ||
+              authLoading ||
+              (mode === "signUp" &&
+                (chaptersLoading || Boolean(chaptersError) || !chapters.length))
+            }
           >
             {loading || authLoading ? (
               <>
@@ -654,12 +783,14 @@ function AnnouncementCard({
 function AdminWorkspace({
   announcements,
   token,
+  canManageAnnouncements,
   onCreate,
   onPin,
   onDelete,
 }: {
   announcements: Announcement[];
   token: string | null;
+  canManageAnnouncements: boolean;
   onCreate: (
     title: string,
     body: string,
@@ -783,7 +914,11 @@ function AdminWorkspace({
       <div className="admin-workspace-heading">
         <span className="portal-eyebrow">ADMINISTRATION</span>
         <h1 id="admin-title">Admin tools</h1>
-        <p>Approve member access and manage REACT Philippines announcements.</p>
+        <p>
+          {canManageAnnouncements
+            ? "Approve member access and manage REACT Philippines announcements."
+            : "Review signup requests for your assigned chapter."}
+        </p>
       </div>
       <section
         className="pending-approvals"
@@ -843,6 +978,12 @@ function AdminWorkspace({
               >
                 <div className="pending-account-info">
                   <h3>{account.callsign}</h3>
+                  {account.chapterName && (
+                    <p className="pending-account-chapter">
+                      {account.regionName} ({account.regionCode}) ·{" "}
+                      {account.chapterName}
+                    </p>
+                  )}
                   <p>
                     Registered{" "}
                     <time dateTime={account.createdAt}>
@@ -897,6 +1038,8 @@ function AdminWorkspace({
           </p>
         )}
       </section>
+      {canManageAnnouncements && (
+        <>
       <form className="admin-publish-form" onSubmit={publish}>
         <div className="admin-form-heading">
           <div>
@@ -1014,6 +1157,8 @@ function AdminWorkspace({
             </article>
           ))}
         </div>
+      )}
+        </>
       )}
     </section>
   );
@@ -1189,7 +1334,7 @@ function DashboardView() {
               <Bell size={15} />
               Announcements
             </button>
-            {user?.role === "Admin" && (
+            {(user?.role === "Admin" || user?.role === "ChapterAdmin") && (
               <button
                 className={workspace === "admin" ? "is-current" : ""}
                 type="button"
@@ -1231,10 +1376,12 @@ function DashboardView() {
           </div>
         </aside>
         <div className="portal-dashboard-content" id="portal-main">
-          {workspace === "admin" && user?.role === "Admin" ? (
+          {workspace === "admin" &&
+          (user?.role === "Admin" || user?.role === "ChapterAdmin") ? (
             <AdminWorkspace
               announcements={announcements}
               token={token}
+              canManageAnnouncements={user.role === "Admin"}
               onCreate={createAnnouncement}
               onPin={togglePinned}
               onDelete={deleteAnnouncement}

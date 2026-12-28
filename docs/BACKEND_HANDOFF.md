@@ -6,6 +6,8 @@ This document is for the backend agent expanding the current REACT Pulangi porta
 
 The product is now positioned as **REACT Philippines**. Pulangi remains a historical project/repository name and may remain in database/table names for migration safety, but user-facing content should describe a national network of chapters, regional coordinators, responders, and administrators.
 
+The regional seed migration creates one provisional signup chapter for each of the 17 active Philippine regions. These entries are clearly marked as provisional and do not assert that a local chapter or coordinator has been verified.
+
 The frontend already contains:
 
 - a callsign/password member login;
@@ -25,10 +27,12 @@ The API is `src/server/index.ts`, exposed under `/api` through the Neon Function
 
 | Method | Route | Auth | Purpose |
 | --- | --- | --- | --- |
-| `POST` | `/api/auth/signup` | Public | Create a callsign/password account. Body: `{ callsign, password }`. |
+| `POST` | `/api/auth/signup` | Public | Create a callsign/password account and request access to an active chapter. Body: `{ callsign, password, chapterId }`. |
 | `POST` | `/api/auth/login` | Public | Return `{ token, expiresAt }`. Body: `{ callsign, password }`. |
 | `POST` | `/api/auth/logout` | Bearer token | Revoke the current session. |
 | `GET` | `/api/me` | Active member | Return `{ member: { id, callsign, role } }`. |
+| `GET` | `/api/admin/pending-accounts` | Admin or chapter admin | List pending signups; chapter admins only see their assigned chapters. |
+| `POST` | `/api/admin/pending-accounts/approve` | Admin or chapter admin | Approve a pending signup with `{ callsign, memberId }`; chapter admins can approve only their assigned chapters. |
 
 Callsigns are normalized to uppercase and must pass `src/callsign.ts`. Passwords use the scrypt helpers in `src/server/auth-crypto.ts`. Session tokens are random values; only their SHA-256 hashes are stored.
 
@@ -44,7 +48,7 @@ Login currently rate-limits failed attempts to five attempts per 15-minute windo
 | `PATCH` | `/api/announcements/:id/pin` | Admin | Update `{ pinned: boolean }`. |
 | `DELETE` | `/api/announcements/:id` | Admin | Remove an announcement. |
 
-Roles are currently `Admin` and `Responder`. Only Admin can publish, pin, or delete. Keep this authorization on the server even though the UI hides controls for Responders.
+Roles are `Admin`, `ChapterAdmin`, and `Responder`. Only global Admin can publish, pin, or delete announcements. Chapter admins can approve pending members assigned to their chapters. Keep these authorization checks on the server.
 
 ## Existing schema
 
@@ -54,10 +58,11 @@ The current tables are in `src/server/db/schema.ts` and migrations are in `drizz
 - `pulangi_sessions`: hashed bearer sessions;
 - `pulangi_auth_attempts`: login throttling;
 - `pulangi_members`: active member profile and role;
+- `chapter_admins`: chapter-scoped admin permissions, separate from member affiliations;
 - `announcements`: title, body, priority, author, pinned, created time;
 - `announcement_reads`: per-member read state.
 
-Keep these tables compatible during the expansion. A later migration can rename `pulangi_*` tables, but only after a staged migration and a compatibility period.
+`pulangi_accounts.requested_chapter_id` stores a signup's selected chapter until approval. Approval creates the active member and chapter assignment transactionally. Keep these tables compatible during the expansion. A later migration can rename `pulangi_*` tables, but only after a staged migration and a compatibility period.
 
 ## Required national expansion
 

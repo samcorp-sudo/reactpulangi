@@ -17,6 +17,7 @@ import { sql } from 'drizzle-orm';
 
 export const pulangiMemberRole = pgEnum('pulangi_member_role', [
   'Admin',
+  'ChapterAdmin',
   'Responder',
 ]);
 
@@ -90,12 +91,19 @@ export const pulangiAccounts = pgTable(
     callsign: varchar('callsign', { length: 10 }).notNull(),
     passwordSalt: varchar('password_salt', { length: 22 }).notNull(),
     passwordHash: varchar('password_hash', { length: 86 }).notNull(),
+    requestedChapterId: uuid('requested_chapter_id').references(
+      () => chapters.id,
+      { onDelete: 'set null' },
+    ),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
   },
   (table) => [
     unique('pulangi_accounts_callsign_unique').on(table.callsign),
+    index('pulangi_accounts_requested_chapter_idx').on(
+      table.requestedChapterId,
+    ),
   ],
 );
 
@@ -166,6 +174,28 @@ export const memberChapters = pgTable(
     uniqueIndex('member_chapters_one_primary_per_member_idx')
       .on(table.memberUserId)
       .where(sql`${table.isPrimary} = true`),
+  ],
+);
+
+export const chapterAdmins = pgTable(
+  'chapter_admins',
+  {
+    memberUserId: text('member_user_id')
+      .notNull()
+      .references(() => pulangiMembers.authUserId, { onDelete: 'cascade' }),
+    chapterId: uuid('chapter_id')
+      .notNull()
+      .references(() => chapters.id, { onDelete: 'restrict' }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      name: 'chapter_admins_pkey',
+      columns: [table.memberUserId, table.chapterId],
+    }),
+    index('chapter_admins_chapter_idx').on(table.chapterId),
   ],
 );
 
